@@ -1,0 +1,1 @@
+default-src 'none'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'

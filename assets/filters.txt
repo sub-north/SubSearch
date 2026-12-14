@@ -1,0 +1,40 @@
+! Sub Search starter rules. Network only, limited to third-party requests.
+! Ads
+||doubleclick.net^$third-party
+||googlesyndication.com^$third-party
+||googleadservices.com^$third-party
+||googletagservices.com^$third-party
+||amazon-adsystem.com^$third-party
+||adnxs.com^$third-party
+||adsrvr.org^$third-party
+||adform.net^$third-party
+||ads-twitter.com^$third-party
+||advertising.com^$third-party
+||casalemedia.com^$third-party
+||criteo.com^$third-party
+||criteo.net^$third-party
+||indexww.com^$third-party
+||media.net^$third-party
+||moatads.com^$third-party
+||openx.net^$third-party
+||outbrain.com^$third-party
+||pubmatic.com^$third-party
+||rubiconproject.com^$third-party
+||taboola.com^$third-party
+||teads.tv^$third-party
+! Trackers
+||google-analytics.com^$third-party
+||analytics.google.com^$third-party
+||bat.bing.com^$third-party
+||clarity.ms^$third-party
+||connect.facebook.net/en_US/fbevents.js$third-party
+||facebook.com/tr/$third-party
+||demdex.net^$third-party
+||facebook.com/tr?$third-party
+||hotjar.com^$third-party
+||hotjar.io^$third-party
+||mathtag.com^$third-party
+||quantserve.com^$third-party
+||scorecardresearch.com^$third-party
+||snap.licdn.com^$third-party
+||tiktok.com/i18n/pixel/$third-party

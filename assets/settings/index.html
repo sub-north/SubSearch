@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Settings · Sub Search</title>
+  <link rel="stylesheet" href="settings.css">
+  <script src="settings.js" defer></script>
+</head>
+<body>
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <symbol id="i-left" viewBox="0 0 24 24"><path d="M15 5 8 12l7 7"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="i-passwords" viewBox="0 0 24 24"><path d="M10 12a6 6 0 1 1 2 2l-3 3H6v3H3v-4z"/><circle cx="16.5" cy="7.5" r="1"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M2 11 12 3l10 8M5 9v12h5v-6h4v6h5V9"/></symbol>
+    <symbol id="i-find" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="i-general" viewBox="0 0 24 24"><path d="M3 7h4m6 0h8M3 17h8m6 0h4"/><circle cx="10" cy="7" r="3"/><circle cx="14" cy="17" r="3"/></symbol>
+    <symbol id="i-appearance" viewBox="0 0 24 24"><path d="M12 2 2 8l10 6 10-6zM2 12l10 6 10-6M2 16l10 6 10-6"/></symbol>
+    <symbol id="i-privacy" viewBox="0 0 24 24"><path d="M12 2c4 3 9 3 9 3 0 8-1 13-9 17C4 18 3 13 3 5c0 0 5 0 9-3Z M8 12l3 3 5-6"/></symbol>
+    <symbol id="i-permissions" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></symbol>
+    <symbol id="i-network" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4.5" ry="10"/><path d="M2 12h20"/></symbol>
+    <symbol id="i-extensions" viewBox="0 0 24 24"><path d="M3 21v-5a3 3 0 1 0 0-6V5h6a3 3 0 1 1 6 0h4v5a3 3 0 1 1 0 6v5z"/></symbol>
+    <symbol id="i-updates" viewBox="0 0 24 24"><path d="M3 4v5h5M3 9a9.5 9.5 0 0 1 17-2M21 20v-5h-5m5 0a9.5 9.5 0 0 1-17 2"/></symbol>
+    <symbol id="i-bookmarks" viewBox="0 0 24 24"><path d="M5 21V5q0-2 2-2h10q2 0 2 2v16l-7-5z"/></symbol>
+    <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 4v5h5M3 9a9 9 0 1 1 1 8M12 7v6l4 2"/></symbol>
+    <symbol id="i-downloads" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="i-add" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="i-open" viewBox="0 0 24 24"><path d="M6 18 19 5M7 5h12v12"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 18 6-6 4 4 4-5 5 5"/><circle cx="8" cy="9" r="1"/></symbol>
+  </defs>
+</svg>
+<aside>
+  <header><strong>Sub Search</strong><select aria-label="Section"></select>
+    <button class="icon" data-action="home" title="Home" aria-label="Home"><svg><use href="#i-home"/></svg></button>
+  </header>
+  <label class="find"><svg><use href="#i-find"/></svg><input type="search" id="find" placeholder="Find a setting" aria-label="Find a setting"></label>
+  <nav aria-label="Settings"></nav>
+  <p id="noResults" role="status" hidden>No matching sections</p>
+</aside>
+<main>
+  <div class="content">
+  <div role="alert" hidden><span></span><button class="icon" aria-label="Dismiss"><svg><use href="#i-close"/></svg></button></div>
+  <p id="loading" role="status">Loading settings…</p>
+  <div id="pages" hidden>
+    <span role="status"></span>
+    <button aria-label="Previous page" title="Previous page"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <button aria-label="Next page" title="Next page"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+  </div>
+  <section id="general" hidden>
+    <h1>General</h1>
+    <h2>Address bar</h2>
+    <div class="panel">
+      <div class="row">
+        <div><label for="search">Search engine</label><p>Sub Search sends your search to this provider when you press Enter.</p></div>
+        <select id="search" data-setting>
+          <option value="google">Google</option><option value="duckduckgo">DuckDuckGo</option><option value="bing">Bing</option>
+        </select>
+      </div>
+    </div>
+    <h2>Home</h2>
+    <div class="panel">
+      <div class="row">
+        <div><label for="home_search">Home search</label><p>Choose a separate provider for Home or turn off its search box.</p></div>
+        <select id="home_search" data-setting>
+          <option value="google">Google</option><option value="duckduckgo">DuckDuckGo</option>
+          <option value="bing">Bing</option><option value="off">Off</option>
+        </select>
+      </div>
+      <div class="row">
+        <div><label for="auto_group">Group new sites by genre</label>
+          <p>Group recognised sites locally by domain. Sub Search keeps your manual placement.</p></div>
+        <input id="auto_group" data-setting type="checkbox" role="switch">
+      </div>
+      <details>
+        <summary>How to use Home</summary>
+        <p>To save a page and close its tab, click the icon on the left of the tab or press <kbd>Ctrl+Shift+S</kbd>.</p>
+        <p>Drag a tile to move it. Drop it onto another tile to group them. Right-click for arrangement options.</p>
+        <p>Hold Shift and drag around sites, then press <kbd>Ctrl+G</kbd> to group them. Click the group name to fold it or drag it to move the group.</p>
+        <p>Sites stay on Home when you open them. Pin favourites to keep them when you choose Clear Later.</p>
+        <p>Use the wheel to zoom and drag the background to pan. Double-click empty space to reset the view.</p>
+      </details>
+    </div>
+    <h2>Performance</h2>
+    <div class="panel">
+      <div class="row">
+        <div><label for="sleep_minutes">Sleep inactive tabs</label><p>Pause background pages until you select their tabs.</p></div>
+        <select id="sleep_minutes" data-setting>
+          <option value="0">Never</option><option value="1">After 1 minute</option><option value="5">After 5 minutes</option>
+          <option value="15">After 15 minutes</option><option value="30">After 30 minutes</option>
+          <option value="60">After 1 hour</option><option value="120">After 2 hours</option>
+        </select>
+      </div>
+    </div>
+    <h2>Language</h2>
+    <div class="panel">
+      <div class="row">
+        <div><label for="translate">Translate to English</label>
+          <p>Translate supported pages automatically when a model is ready.</p></div>
+        <input id="translate" data-setting type="checkbox" role="switch">
+      </div>
+    </div>
+    <p class="note">On supported versions of WebView2, choose “Translate to English” in the menu to download a model or translate manually. Choose it again to restore the original text. Sub Search keeps translation on this device.</p>
+  </section>
+
+  <section id="appearance" hidden>
+    <h1>Appearance</h1>
+    <div id="preview" role="img" aria-label="Simulated preview of the toolbar and Home background">
+      <svg id="scene" viewBox="0 0 760 160" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <defs>
+    <symbol id="i-left" viewBox="0 0 24 24"><path d="M15 5 8 12l7 7"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+          <linearGradient id="dusk" x2="1" y2=".25"><stop stop-color="#122945"/><stop offset=".52" stop-color="#42587a"/><stop offset="1" stop-color="#14263c"/></linearGradient>
+          <linearGradient id="wave" x2=".88" y2=".35"><stop stop-color="#f6c5ac"/><stop offset=".48" stop-color="#859bca"/><stop offset="1" stop-color="#3f94bf"/></linearGradient>
+        </defs>
+        <rect width="760" height="160" fill="url(#dusk)"/>
+        <path fill="url(#wave)" d="M0 38C195 -108 219 242 466 98C580 32 685 -6 760 61V160H0Z"/>
+        <path fill="#081830" opacity=".52" d="M0 80C182 -39 227 307 517 104C656 4 711 37 760 72V160H0Z"/>
+        <path fill="#14283e" opacity=".6" d="M0 93C216 17 180 338 561 103C660 42 696 32 760 96V160H0Z"/>
+      </svg>
+      <div class="window"><div class="bar"><i></i><b></b><i></i></div><div class="start"></div></div>
+      <small>Preview</small>
+    </div>
+    <h2>Window style</h2>
+    <div class="modes" role="radiogroup" aria-label="Window style">
+      <label><input type="radio" name="mode" value="clear">Clear</label>
+      <label><input type="radio" name="mode" value="frosted">Frosted</label>
+      <label><input type="radio" name="mode" value="solid">Solid</label>
+    </div>
+    <p id="modeHint" class="note"></p>
+    <h2>Glass finish</h2>
+    <div class="panel">
+      <div class="row range"><label for="toolbar_opacity">Toolbar opacity</label>
+        <input id="toolbar_opacity" data-setting type="range" min="25" max="100"><output for="toolbar_opacity"></output></div>
+      <div class="row range"><label for="home_opacity">Home opacity</label>
+        <input id="home_opacity" data-setting type="range" min="0" max="100"><output for="home_opacity"></output></div>
+      <div class="row"><label for="tint">Window tint</label>
+        <div class="swatches">
+          <button data-color="#0b0e14" title="Graphite" aria-label="Graphite"></button>
+          <button data-color="#0b2238" title="Midnight" aria-label="Midnight"></button>
+          <button data-color="#263142" title="Slate" aria-label="Slate"></button>
+          <button data-color="#103f48" title="Lagoon" aria-label="Lagoon"></button>
+          <button data-color="#342756" title="Iris" aria-label="Iris"></button>
+          <button data-color="#542837" title="Berry" aria-label="Berry"></button>
+          <input id="tint" data-setting type="color" title="Custom tint" aria-label="Custom tint">
+        </div>
+      </div>
+    </div>
+    <h2>Home background</h2>
+    <div class="panel">
+      <div class="row"><div class="filename"><svg><use href="#i-image"/></svg><span id="filename"></span></div>
+        <div class="actions"><button data-action="pickImage">Choose image</button>
+          <button class="icon" id="removeImage" title="Remove image" aria-label="Remove image"><svg><use href="#i-close"/></svg></button></div>
+      </div>
+      <div class="row range"><label for="image_opacity">Image opacity</label>
+        <input id="image_opacity" data-setting type="range" min="0" max="100"><output for="image_opacity"></output></div>
+    </div>
+    <p class="note">The preview uses a sample image. Open Home to see your local image.</p>
+  </section>
+
+  <section id="privacy" hidden>
+    <h1>Privacy</h1>
+    <h2>Shield</h2>
+    <div class="panel">
+      <div class="row"><label for="ads">Block ads</label><input id="ads" data-setting type="checkbox" role="switch"></div>
+      <div class="row"><label for="trackers">Block trackers</label><input id="trackers" data-setting type="checkbox" role="switch"></div>
+    </div>
+    <p class="note">The shield filters third-party requests using a short list of known ads and trackers. It can miss requests. Reload open pages after a change.</p>
+    <h2>Site exceptions</h2>
+    <div class="panel">
+      <form class="row" id="exception"><input required aria-label="Hostname" placeholder="example.com" autocomplete="off" spellcheck="false">
+        <button>Add exception</button></form>
+      <div id="exceptions"></div>
+    </div>
+    <p class="note">The shield skips both filters for each exact hostname listed here.</p>
+    <h2>Local data</h2>
+    <div class="panel">
+      <div class="row"><div><label for="record_history">Save browsing history</label><p>Keep a list of recent pages in this Sub Search profile.</p></div>
+        <input id="record_history" data-setting type="checkbox" role="switch"></div>
+    </div>
+    <p class="note">Turning this off also prevents open tabs from being saved on close. Existing history entries stay until you remove them. You can remove them in History. WebView2 stores cookies, cache and browsing data separately.</p>
+  </section>
+
+  <section id="passwords" hidden>
+    <h1>Passwords</h1>
+    <details id="cloudOptions">
+      <summary>Bitwarden and phone sync <span>Optional · uses the internet</span></summary>
+    <div class="panel vaultIntro">
+      <div class="vaultGlyph"><svg aria-hidden="true"><use href="#i-passwords"/></svg></div>
+      <div>
+        <h2>Bitwarden</h2>
+        <p>Keep your encrypted vault in Bitwarden. Use its desktop app to generate passwords and sync them with your phone.</p>
+        <div class="vaultButtons">
+          <button class="primary" data-action="vaultOpen">Open Bitwarden</button>
+          <button data-action="vaultDownload">Get Bitwarden</button>
+        </div>
+      </div>
+    </div>
+    <h2>Browser compatibility</h2>
+    <div class="panel">
+      <div class="row">
+        <div>
+          <strong id="vaultHeadline">Test the extension</strong>
+          <p id="vaultStatus" role="status" aria-live="polite">Downloads Bitwarden 2026.11.1 from GitHub (34 MB) and checks it against a local form in a temporary profile.</p>
+        </div>
+        <button id="vaultRun" class="primary" data-action="vaultCheck">Run check</button>
+      </div>
+      <ul id="vaultSteps" hidden>
+        <li data-check="verified">Package integrity</li>
+        <li data-check="isolated">Isolated WebView2</li>
+        <li data-check="enabled">Extension enabled</li>
+        <li data-check="styles">Test form styling</li>
+        <li data-check="popup">Signed-out popup</li>
+      </ul>
+    </div>
+    <p class="note">Autofill in regular tabs is off and remains unverified. This check never opens your vault or imports passwords.</p>
+    <h2>Setup guides</h2>
+    <div class="panel">
+      <div class="row"><div>Phone sync<p>Use the same Bitwarden account on Android or iPhone.</p></div><button data-action="vaultMobile">Phone setup</button></div>
+      <div class="row"><div>Windows Hello and biometrics<p>Enable unlock in the Bitwarden app on each device.</p></div><button data-action="vaultHello">Unlock guide</button></div>
+      <div class="row"><div>Password generator<p>Create and save a unique password in Bitwarden.</p></div><button data-action="vaultGenerator">Generator guide</button></div>
+      <div class="row"><div>Moving from Opera GX<p>Review Bitwarden’s instructions first. Only you start an import, in Bitwarden. Keep your current vault until you verify your logins.</p></div><button data-action="vaultImport">Import guide</button></div>
+    </div>
+    </details>
+  </section>
+  <section id="permissions" hidden>
+    <h1>Permissions</h1>
+    <p>Add a rule for a specific website. The protocol, hostname and port must match. Choose Ask to remove a Sub Search rule and return control to WebView2.</p>
+    <h2>New site rule</h2>
+    <form class="panel row" id="rule">
+      <input type="url" required placeholder="https://example.com" aria-label="Site origin" autocomplete="off" spellcheck="false">
+      <select aria-label="Permission" id="kind">
+        <option value="camera">Camera</option><option value="microphone">Microphone</option><option value="location">Location</option>
+        <option value="notifications">Notifications</option><option value="clipboard">Read clipboard</option>
+      </select>
+      <select aria-label="Decision" id="decision"><option value="deny">Block</option><option value="allow">Allow</option></select>
+      <button class="primary">Save rule</button>
+    </form>
+    <h2>Saved rules</h2>
+    <div class="panel" id="rules"></div>
+    <p class="note">Only allow sites you trust. Windows or your device administrator can still block access.</p>
+  </section>
+
+  <section id="network" hidden>
+    <h1>Network</h1>
+    <p>Sub Search follows Windows network routes. Check the VPN app for connection status.</p>
+    <h2>NordVPN</h2>
+    <div class="panel">
+      <div class="row"><div>NordLynx<p>In NordVPN settings, choose NordLynx as the VPN protocol and connect to a server.</p></div>
+        <button class="primary" data-action="vpn">Open NordVPN<svg><use href="#i-open"/></svg></button></div>
+      <div class="row"><div>Device-wide connection<p>These actions ask NordVPN to connect or disconnect for this device. Open NordVPN to verify the result.</p></div>
+        <div class="actions"><button data-action="vpnConnect">Connect</button><button data-action="vpnDisconnect">Disconnect</button></div></div>
+      <div class="row"><div>Split tunneling<p>Choose split tunneling and local network access in NordVPN. Sub Search cannot verify a browser-only route. Excluding the shared WebView2 runtime can affect other apps.</p></div>
+        <button data-action="vpnHelp">NordVPN support<svg><use href="#i-open"/></svg></button></div>
+    </div>
+    <h2>Windows</h2>
+    <div class="panel"><div class="row"><div>VPN profiles<p>Manage connections configured in Windows. Changes here can affect other apps.</p></div>
+      <button data-action="networkSettings">Windows VPN settings<svg><use href="#i-open"/></svg></button></div></div>
+  </section>
+
+  <section id="extensions" hidden>
+    <h1>Extensions</h1>
+    <div class="panel"><div class="row"><div>Browser extension support<p>Sub Search uses Microsoft WebView2. Normal tabs do not load browser extensions. The Bitwarden preview runs separately in a temporary profile.</p></div></div>
+      <div class="row"><div>Built-in protection<p>Manage the ad and tracker filters included with Sub Search.</p></div><button data-page="privacy">Open privacy settings</button></div>
+    </div>
+  </section>
+
+  <section id="updates" hidden>
+    <h1>Updates</h1>
+    <div class="panel updatePanel">
+      <div class="row">
+        <div role="status" aria-atomic="true">
+          <h2 id="updateTitle"></h2>
+          <p id="updateDetail"></p>
+        </div>
+        <button class="primary" id="restartUpdate" aria-describedby="updateDetail" hidden disabled>
+          <svg aria-hidden="true"><use href="#i-updates"/></svg>Restart to update
+        </button>
+      </div>
+      <div class="row">Current version<span id="updateVersion"></span></div>
+    </div>
+    <h2>How updates work</h2>
+    <div class="panel">
+      <div class="row"><div>Signed releases
+        <p>Sub Search checks GitHub only at launch. It automatically downloads updates and verifies their signatures.</p>
+      </div></div>
+      <div class="row"><div>Privacy
+        <p>GitHub sees your IP address. The update check sends no browsing history or bookmarks.</p>
+      </div></div>
+    </div>
+    <p class="note">Updates keep your setup, Home layout and bookmarks.</p>
+  </section>
+
+  <section id="bookmarks" hidden>
+    <div class="heading"><h1>Bookmarks</h1><button id="addBookmark" class="primary"><svg><use href="#i-add"/></svg>Add bookmark</button></div>
+    <label class="find"><svg><use href="#i-find"/></svg><input type="search" placeholder="Search bookmarks" aria-label="Search bookmarks"></label>
+    <div class="panel entries"></div>
+  </section>
+
+  <section id="history" hidden>
+    <div class="heading"><h1>History</h1><button id="clearHistory">Clear history</button></div>
+    <label class="find"><svg><use href="#i-find"/></svg><input type="search" placeholder="Search history" aria-label="Search history"></label>
+    <div class="panel entries"></div>
+    <p class="note">Removing a page also removes matching addresses from recently closed tabs. WebView2 keeps its own browsing data.</p>
+  </section>
+
+  <section id="downloads" hidden>
+    <h1>Downloads</h1>
+    <div class="panel"><div class="row"><div>Download manager<p>View progress, manage transfers and find saved files in the WebView2 downloads panel.</p></div>
+      <button data-action="downloads" class="primary"><svg><use href="#i-downloads"/></svg>Open downloads</button></div></div>
+  </section>
+  </div>
+</main>
+<dialog id="bookmarkDialog" aria-labelledby="bookmarkTitle">
+  <form>
+    <h2 id="bookmarkTitle">Add bookmark</h2>
+    <label>Title<input name="title" maxlength="256" autocomplete="off"></label>
+    <label>Address<input name="url" type="url" placeholder="https://example.com" required autocomplete="off" spellcheck="false"></label>
+    <div class="actions"><button type="button">Cancel</button><button class="primary">Save bookmark</button></div>
+  </form>
+</dialog>
+<dialog id="clearDialog" aria-labelledby="clearTitle">
+  <form>
+    <h2 id="clearTitle">Clear all history?</h2>
+    <p>This clears the entire Sub Search history list, including entries outside your search results. You will also lose the option to reopen previously closed tabs. WebView2 data stays on this device.</p>
+    <div class="actions"><button type="button" autofocus>Cancel</button><button class="danger">Clear all history</button></div>
+  </form>
+</dialog>
+</body>
+</html>
