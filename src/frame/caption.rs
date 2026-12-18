@@ -2,11 +2,17 @@ use super::*;
 impl Frame {
     pub(super) fn strip(&self) -> Strip {
         let d = self.tabs.borrow();
-        let s = Strip::new(
+        let snoozed: Vec<bool> = d
+            .items
+            .iter()
+            .map(|t| t.snoozed || t.web.as_ref().is_some_and(|w| w.suspended()))
+            .collect();
+        let s = Strip::new_with_snooze(
             self.layout.get(),
             d.items.len(),
             d.active,
             self.first_tab.get(),
+            &snoozed,
         );
         self.first_tab.set(s.first);
         s
@@ -20,6 +26,12 @@ impl Frame {
             .or_else(|| self.home.borrow().notice.is_some().then_some(Hit::Home));
         strip.paint(map, self.font.get(), &tabs.items, hover, |url| {
             self.lookup_icon(url)
+        }, |i| {
+            tabs.items[i].snoozed
+                || tabs.items[i]
+                    .web
+                    .as_ref()
+                    .is_some_and(|w| w.suspended())
         });
     }
     pub(super) fn caption_mouse(&self, msg: u32, lp: LPARAM) -> bool {
@@ -33,6 +45,9 @@ impl Frame {
             WM_LBUTTONDOWN => {
                 let Some(pressed) = hit else { return false };
                 if let Hit::Tab(i) = pressed {
+                    if let Some(tab) = self.tabs.borrow_mut().items.get_mut(i) {
+                        tab.snoozed = false;
+                    }
                     self.select_tab(i);
                 }
                 if let Hit::Save(i) = pressed {
@@ -47,7 +62,7 @@ impl Frame {
             }
             WM_MOUSEMOVE => {
                 if let Some(Hit::Tab(from)) = self.pressing.get()
-                    && let Some(Hit::Tab(to) | Hit::Close(to)) = hit
+                    && let Some(Hit::Tab(to) | Hit::Close(to) | Hit::Snooze(to)) = hit
                     && from != to
                 {
                     self.tabs.borrow_mut().reorder(from, to);
@@ -94,6 +109,7 @@ impl Frame {
                         }
                         Hit::Home => command(self.hwnd, GO_HOME),
                         Hit::Add => command(self.hwnd, NEW),
+                        Hit::Snooze(i) => self.snooze_tab(i),
                         Hit::Prev => self.select_tab(strip.first.saturating_sub(1)),
                         Hit::Next => self.select_tab(strip.last + 1),
                         Hit::Tab(_) => self.focus_content(),

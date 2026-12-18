@@ -9,6 +9,8 @@ mod timing;
 use crate::board::Point;
 use home::{Editor, Home};
 mod pages;
+mod native_settings;
+mod omnibox;
 mod settings;
 use crate::{
     appearance::Appearance,
@@ -50,7 +52,7 @@ use windows_sys::{
     core::w,
 };
 
-const ACTION: u32 = WM_APP + 24;
+pub const ACTION: u32 = WM_APP + 24;
 const FIRST: usize = 100;
 const EDIT: usize = 120;
 const SITE: usize = 121;
@@ -76,7 +78,10 @@ const SOLID: usize = 217;
 const NEW: usize = 218;
 const NEW_WINDOW: usize = 249;
 const AI_MODE: usize = 250;
-const CLOSE_TAB: usize = 219;
+#[cfg(feature = "autofill-candidate")]
+pub const AUTOFILL_READY: usize = 251;
+const WEBAPP: usize = 252;
+pub const CLOSE_TAB: usize = 219;
 const REOPEN: usize = 220;
 const PREVIOUS_TAB: usize = 221;
 const NEXT_TAB: usize = 222;
@@ -118,7 +123,10 @@ pub fn event(hwnd: HWND, tab: usize, action: usize) {
     }
 }
 pub fn popup(hwnd: HWND, tab: usize, request: web::PopupRequest) {
-    settings::enqueue(hwnd, tab, Request::Popup(request));
+    match crate::webapps::popup(hwnd, request) {
+        Ok(()) => {}
+        Err(request) => settings::enqueue(hwnd, tab, Request::Popup(request)),
+    }
 }
 pub fn panel_message(hwnd: HWND, tab: usize, msg: Value) {
     settings::enqueue(hwnd, tab, Request::Panel(msg));
@@ -150,18 +158,20 @@ pub fn shortcut(key: u32) -> Option<usize> {
         )
     };
     match (key as u16, ctrl, alt) {
-        (VK_L, true, false) | (VK_D, false, true) | (VK_F6, false, false) => Some(FOCUS),
+        (VK_L, true, false) | (VK_K, true, false) | (VK_E, true, false) | (VK_D, false, true) | (VK_F6, false, false) => Some(FOCUS),
         (VK_R, true, false) | (VK_F5, false, false) => Some(REFRESH),
         (VK_J, true, false) => Some(DOWNLOADS),
         (VK_HOME, false, true) => Some(GO_HOME),
         (VK_LEFT, false, true) => Some(BACK),
         (VK_RIGHT, false, true) => Some(NEXT),
         (VK_F11, false, false) if !shift => Some(FULL),
-        (VK_W, true, false) => Some(CLOSE_TAB),
+        (VK_W, true, false) | (VK_F4, true, false) => Some(CLOSE_TAB),
         (VK_N, true, false) if !shift => Some(NEW_WINDOW),
         (VK_T, true, false) => Some(if shift { REOPEN } else { NEW }),
         (VK_TAB, true, false) => Some(if shift { PREVIOUS_TAB } else { NEXT_TAB }),
-        (VK_O, true, false) if shift => Some(BOOKMARKS),
+        (VK_NEXT, true, false) => Some(NEXT_TAB),
+        (VK_PRIOR, true, false) => Some(PREVIOUS_TAB),
+        (VK_O, true, false) | (VK_B, true, false) if shift => Some(BOOKMARKS),
         (VK_H, true, false) => Some(HISTORY),
         (VK_S, true, false) if shift => Some(SAVE_HOME),
         (VK_D, true, false) => Some(BOOKMARK),
@@ -240,6 +250,8 @@ struct Frame {
     pressing: Cell<Option<Hit>>,
     pressed_save: RefCell<Option<(usize, String)>>,
     panel_target: Cell<Option<&'static str>>,
+    native_settings: RefCell<native_settings::NativeSettings>,
+    omnibox: RefCell<omnibox::OmniboxPopup>,
     geometry: Cell<(i32, i32, bool, bool)>,
     minimised: Cell<bool>,
     shield: Rc<Shield>,
@@ -254,6 +266,8 @@ impl Drop for Frame {
             DeleteObject(self.font.get());
             DeleteObject(self.brush);
             DeleteObject(self.home_brush);
+            let ob = self.omnibox.borrow().hwnd;
+            if !ob.is_null() { DestroyWindow(ob); }
         }
     }
 }
@@ -277,7 +291,7 @@ impl Frame {
                     0,
                     w!("BUTTON"),
                     wide(name).as_ptr(),
-                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
+                    WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS | BS_OWNERDRAW as u32,
                     0,
                     0,
                     0,
@@ -298,7 +312,7 @@ impl Frame {
                 0,
                 w!("EDIT"),
                 w!(""),
-                WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+                WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS | ES_AUTOHSCROLL as u32,
                 0,
                 0,
                 0,
@@ -378,7 +392,9 @@ impl Frame {
                 profile,
 
                 queue: RefCell::default(),
-                shield: Rc::new(Shield::with_store(store.clone())),
+                shield: parent
+                    .map(|p| p.shield.clone())
+                    .unwrap_or_else(|| Rc::new(Shield::with_store(store.clone()))),
                 store,
                 appearance: RefCell::default(),
                 panel_context: RefCell::new(json!({"url":"","title":""})),
@@ -387,6 +403,8 @@ impl Frame {
                 pressing: Cell::default(),
                 pressed_save: RefCell::default(),
                 panel_target: Cell::default(),
+                native_settings: RefCell::new(native_settings::NativeSettings::new()),
+                omnibox: RefCell::new(omnibox::OmniboxPopup::default()),
                 geometry: Cell::default(),
                 minimised: Cell::default(),
                 url: RefCell::new(HOME.into()),
@@ -475,7 +493,11 @@ impl Frame {
                     &mut map,
                     l.edit,
                     &self.label.borrow(),
-                    self.url.borrow().as_str() == HOME,
+                    if self.url.borrow().as_str() == HOME {
+                        211
+                    } else {
+                        250
+                    },
                 );
             }
             let mut bits = map.take();
@@ -493,9 +515,6 @@ impl Frame {
                     bottom: l.height,
                 };
                 InvalidateRect(self.hwnd, &header, 0);
-                for b in self.buttons {
-                    InvalidateRect(b, null(), 0);
-                }
             }
         }
     }
@@ -584,12 +603,11 @@ impl Frame {
             if !full && (l != old || previous.3 || previous.2 != max) {
                 self.render();
             }
-            let move_flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS | SWP_NOREDRAW;
+            let move_flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS;
             for (i, (b, area)) in self.buttons.iter().zip(l.buttons).enumerate() {
                 if old.buttons[i] == area && previous.3 == full {
                     continue;
                 }
-                let flag = if full { SWP_HIDEWINDOW } else { SWP_SHOWWINDOW };
                 SetWindowPos(
                     *b,
                     null_mut(),
@@ -597,7 +615,7 @@ impl Frame {
                     area.y,
                     area.w,
                     area.h,
-                    move_flags | flag,
+                    move_flags | SWP_HIDEWINDOW,
                 );
             }
             if l.edit != old.edit || self.editor.get() != Editor::Address {
@@ -651,6 +669,16 @@ impl Frame {
             );
         }
     }
+    fn button_at(&self, x: i32, y: i32) -> Option<usize> {
+        if self.saved.get().is_some() {
+            return None;
+        }
+        self.layout
+            .get()
+            .buttons
+            .iter()
+            .position(|a| x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h)
+    }
     fn paint(&self) {
         // SAFETY: BeginPaint/EndPaint bracket the DC, and selected objects
         // are restored before the DC is released.
@@ -669,7 +697,11 @@ impl Frame {
                 let mut bounds = RECT::default();
                 GetClientRect(self.hwnd, &mut bounds);
                 bounds.top = top;
-                self.paint_body(dc, body, bounds);
+                if self.native_settings_open() {
+                    self.paint_native_settings(dc, body, bounds);
+                } else {
+                    self.paint_body(dc, body, bounds);
+                }
             }
             if ps.rcPaint.top < top {
                 self.blit(dc, Area::default());
@@ -746,6 +778,8 @@ impl Frame {
             );
             return;
         };
+        self.hide_omnibox();
+        self.store.record_typed(&input);
         self.begin_trial(&url, start);
         self.dismiss_edit();
         self.navigate(url.as_str());
@@ -846,12 +880,10 @@ impl Frame {
                     if self.tabs.borrow().current().can_save() {
                         add(SAVE_HOME, "Save to Home and close\tCtrl+Shift+S");
                     }
+                    add(WEBAPP, "Turn Webpage into App…");
                     add(TRANSLATE, "Translate to English");
                 }
                 add(NEW_WINDOW, "New window\tCtrl+N");
-                if self.store.data.borrow().settings.home_search == "google" {
-                    add(AI_MODE, "Google AI Mode");
-                }
                 add(BOOKMARKS, "Bookmarks\tCtrl+Shift+O");
                 add(HISTORY, "History\tCtrl+H");
                 add(SETTINGS, "Settings\tCtrl+,");
@@ -1119,6 +1151,18 @@ impl Frame {
                 PERMISSIONS => "permissions",
                 _ => "general",
             }),
+            WEBAPP => {
+                let context = {
+                    let tabs = self.tabs.borrow();
+                    let tab = tabs.current();
+                    (tab.section.is_none() && tab.url != HOME && web_url(&tab.url).is_some())
+                        .then(|| json!({"url": tab.url, "title": tab.title}))
+                };
+                if let Some(context) = context {
+                    self.panel_context.replace(context);
+                    self.open_settings("webapps");
+                }
+            }
             TRANSLATE => {
                 if let Some(w) = web
                     && self.normal_page()
@@ -1340,6 +1384,16 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             if matches!(
                 msg,
                 WM_MOUSEMOVE
+                    | WM_LBUTTONDOWN
+                    | WM_LBUTTONDBLCLK
+                    | WM_LBUTTONUP
+            ) && f.mouse_native_settings(msg, lp as i16 as i32, (lp >> 16) as i16 as i32)
+            {
+                return 0;
+            }
+            if matches!(
+                msg,
+                WM_MOUSEMOVE
                     | WM_MOUSELEAVE
                     | WM_LBUTTONDOWN
                     | WM_LBUTTONDBLCLK
@@ -1371,6 +1425,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 }
                 WM_TIMER if matches!(wp, VIEW_TIMER | NOTICE_TIMER | TWEEN_TIMER) => {
                     f.home_timer(wp);
+                    return 0;
+                }
+                WM_MOUSEWHEEL if f.native_settings_open() => {
+                    let delta = (wp >> 16) as i16 as i32 / 120 * 44;
+                    f.scroll_native_settings(delta);
                     return 0;
                 }
                 WM_MOUSEWHEEL if f.on_home() => {
@@ -1426,6 +1485,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 }
                 WM_EXITSIZEMOVE => f.repaint_frame(),
                 WM_MOVE => {
+                    f.hide_omnibox();
                     if let Some(w) = f.browser() {
                         let _ = w.controller.NotifyParentWindowPositionChanged();
                     }
@@ -1435,14 +1495,59 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     return 0;
                 }
                 WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONUP | WM_MBUTTONUP | WM_CAPTURECHANGED => {
+                    let (x, y) = (lp as i16 as i32, (lp >> 16) as i16 as i32);
+                    match msg {
+                        WM_MOUSEMOVE => {
+                            let b = f.button_at(x, y);
+                            if f.state.get().hovered != b {
+                                let mut t = TRACKMOUSEEVENT {
+                                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                                    dwFlags: TME_LEAVE,
+                                    hwndTrack: hwnd,
+                                    dwHoverTime: 0,
+                                };
+                                TrackMouseEvent(&mut t);
+                                f.update(|s| s.hovered = b);
+                            }
+                            if b.is_some() {
+                                return 0;
+                            }
+                        }
+                        WM_MOUSELEAVE => {
+                            if f.state.get().hovered.is_some() {
+                                f.update(|s| s.hovered = None);
+                            }
+                        }
+                        WM_CAPTURECHANGED => {
+                            if f.state.get().pressed.is_some() {
+                                f.update(|s| s.pressed = None);
+                            }
+                        }
+                        WM_LBUTTONUP => {
+                            if let Some(pressed) = f.state.get().pressed {
+                                ReleaseCapture();
+                                f.update(|s| s.pressed = None);
+                                if f.button_at(x, y) == Some(pressed) {
+                                    command(hwnd, pressed);
+                                }
+                                return 0;
+                            }
+                        }
+                        _ => {}
+                    }
                     f.caption_mouse(msg, lp);
                     return 0;
                 }
                 WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                    let (x, y) = (lp as i16 as i32, (lp >> 16) as i16 as i32);
+                    if let Some(b) = f.button_at(x, y) {
+                        f.update(|s| s.pressed = Some(b));
+                        SetCapture(hwnd);
+                        return 0;
+                    }
                     if f.caption_mouse(WM_LBUTTONDOWN, lp) {
                         return 0;
                     }
-                    let (x, y) = (lp as i16 as i32, (lp >> 16) as i16 as i32);
                     let a = f.layout.get().address;
                     if x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h {
                         f.address();
@@ -1479,7 +1584,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                             s.focused = (f.editor.get() == Editor::Address).then_some(ADDRESS)
                         });
                     }
+                    if id == EDIT && notice == EN_CHANGE {
+                        f.refresh_omnibox();
+                    }
                     if id == EDIT && notice == EN_KILLFOCUS {
+                        f.hide_omnibox();
                         f.update(|s| s.focused = None);
                         f.dismiss_edit();
                     }
@@ -1586,15 +1695,22 @@ impl Frame {
         // SAFETY: operating on the focused native control on this UI thread.
         unsafe {
             match key {
+                VK_DOWN if edit && self.omnibox_move_selection(true) => {}
+                VK_UP if edit && self.omnibox_move_selection(false) => {}
                 VK_RETURN if edit => self.submit(),
                 VK_A if edit && GetKeyState(VK_CONTROL.into()) < 0 => {
                     SendMessageW(self.edit, EM_SETSEL, 0, -1);
                 }
                 VK_RETURN if button.is_some() => command(self.hwnd, button.unwrap_or_default()),
+                VK_ESCAPE if edit && self.omnibox.borrow().visible => {
+                    self.hide_omnibox();
+                }
                 VK_ESCAPE if edit => {
+                    self.hide_omnibox();
                     self.dismiss_edit();
                     self.focus_content();
                 }
+                VK_ESCAPE if self.native_settings_open() => self.close_native_settings(),
                 VK_ESCAPE if self.saved.get().is_some() => command(self.hwnd, EXIT_FULL),
                 VK_ESCAPE => command(self.hwnd, STOP),
                 VK_TAB => {
@@ -1667,7 +1783,16 @@ fn run_window(with_browser: bool) {
             .then(|| std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from))
             .flatten()
             .filter(|p| p.is_absolute())
-            .map(|p| p.join("SubSearchPreview08"));
+            .map(|p| p.join(crate::webapps::PROFILE_DIR));
+        #[cfg(all(feature = "autofill-candidate", not(feature = "autofill-live")))]
+        let profile = if with_browser {
+            std::env::current_exe().ok().and_then(|exe| {
+                exe.parent()
+                    .map(|p| p.join("SubSearchAutofillDisposableProfile"))
+            })
+        } else {
+            profile
+        };
         if with_browser
             && profile
                 .as_ref()
@@ -1754,13 +1879,19 @@ fn run_window(with_browser: bool) {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
             );
             f.resize();
-            let trial = with_browser && f.updates.is_trial();
+            let trial = !cfg!(all(
+                feature = "autofill-candidate",
+                not(feature = "autofill-live")
+            )) && with_browser
+                && f.updates.is_trial();
             if !trial {
                 ShowWindow(hwnd, SW_SHOW);
                 UpdateWindow(hwnd);
             }
             if with_browser {
+                #[cfg(not(all(feature = "autofill-candidate", not(feature = "autofill-live"))))]
                 let window = hwnd as usize;
+                #[cfg(not(all(feature = "autofill-candidate", not(feature = "autofill-live"))))]
                 f.updates
                     .start(move || command(window as HWND, UPDATE_CHANGED));
                 SetTimer(hwnd, SLEEP_TIMER, 15000, None);
@@ -1786,7 +1917,12 @@ fn run_window(with_browser: bool) {
                 }
             }
             f.close_web();
-            requested = f.updates.requested();
+            requested = (!cfg!(all(
+                feature = "autofill-candidate",
+                not(feature = "autofill-live")
+            )))
+            .then(|| f.updates.requested())
+            .flatten();
             FRAME.with(|v| v.take());
         } else {
             DestroyWindow(hwnd);
@@ -2014,6 +2150,131 @@ mod native_session_smoke {
     use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
     use windows::core::HSTRING;
 
+    #[cfg(feature = "autofill-candidate")]
+    #[test]
+    #[ignore = "Requires disposable Windows WebView2 and the authenticated dummy Vault"]
+    fn paired_vault_autofills_the_active_exact_login() {
+        fn wait(mut done: impl FnMut() -> bool, secs: u64) -> bool {
+            let until = Instant::now() + Duration::from_secs(secs);
+            let mut msg = MSG::default();
+            while Instant::now() < until {
+                unsafe {
+                    while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        if msg.message != WM_QUIT {
+                            TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                    }
+                }
+                if done() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            false
+        }
+        let dir = std::path::PathBuf::from(
+            std::env::var_os("SUBVAULT_AUTOFILL_CANDIDATE_LINK").expect("disposable pair dir"),
+        );
+        let profile = dir.join("browser-profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        let hinstance = unsafe { GetModuleHandleW(null()) };
+        let class = w!("SubSearchAutofillFixtureWindow");
+        let f = unsafe {
+            assert!(CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) >= 0);
+            assert_ne!(
+                RegisterClassW(&WNDCLASSW {
+                    hInstance: hinstance,
+                    lpfnWndProc: Some(window_proc),
+                    lpszClassName: class,
+                    ..Default::default()
+                }),
+                0
+            );
+            let hwnd = CreateWindowExW(
+                WS_EX_NOACTIVATE,
+                class,
+                w!("Sub Search dummy autofill check"),
+                STYLE,
+                20,
+                20,
+                640,
+                440,
+                null_mut(),
+                null_mut(),
+                hinstance,
+                null(),
+            );
+            assert!(!hwnd.is_null());
+            let f = Frame::create(hwnd, Some(profile)).unwrap();
+            f.resize();
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            f
+        };
+        if std::env::var_os("SUBVAULT_AUTOFILL_EXPECT_LOCKED").is_some() {
+            assert!(
+                crate::autofill::query("https://login.subvault-test.invalid").is_none(),
+                "locked Vault returned a login"
+            );
+            f.navigate("https://login.subvault-test.invalid/signin.html");
+            assert!(wait(
+                || f.browser().is_some_and(|b| b.title() == "Ready"),
+                8
+            ));
+            assert!(
+                !wait(|| f.browser().is_some_and(|b| b.title() != "Ready"), 2),
+                "locked Vault filled a saved login"
+            );
+            eprintln!("PASS: real locked Vault leaves exact-origin login empty.");
+            unsafe {
+                SendMessageW(f.hwnd, WM_CLOSE, 0, 0);
+                CoUninitialize();
+            }
+            return;
+        }
+        assert!(
+            crate::autofill::query("https://login.subvault-test.invalid").is_some(),
+            "authenticated dummy pipe returned no result before WebView"
+        );
+        f.navigate("https://login.subvault-test.invalid/signin.html");
+        assert!(
+            wait(
+                || f.browser()
+                    .is_some_and(|b| b.title() == "Filled without submit"),
+                12
+            ),
+            "same-origin dummy login was not filled; actual title: {:?}",
+            f.browser().map(|b| b.title())
+        );
+        eprintln!(
+            "PASS: actual active WebView2 tab filled a dummy credential retrieved from the separately paired native process."
+        );
+        f.navigate("https://login.subvault-test.invalid/offsite.html");
+        assert!(wait(
+            || f.browser().is_some_and(|b| b.title() == "Ready"),
+            8
+        ));
+        assert!(
+            !wait(|| f.browser().is_some_and(|b| b.title() != "Ready"), 2),
+            "off-site action filled or submitted"
+        );
+        eprintln!("PASS: exact host with an off-site form action stays empty.");
+        f.navigate("https://other.subvault-test.invalid/signin.html");
+        assert!(wait(
+            || f.browser().is_some_and(|b| b.title() == "Ready"),
+            8
+        ));
+        assert!(
+            !wait(|| f.browser().is_some_and(|b| b.title() != "Ready"), 2),
+            "other origin filled or submitted"
+        );
+        eprintln!("PASS: a different trusted local fixture origin stays empty.");
+        unsafe {
+            SendMessageW(f.hwnd, WM_CLOSE, 0, 0);
+            CoUninitialize();
+        }
+    }
+
     /// Runs the actual Windows frame and WebView2 with a private test profile.
     /// The test site is local; no account, external website or user data is read.
     #[test]
@@ -2220,12 +2481,12 @@ mod native_session_smoke {
         unsafe {
             settings.view.CallDevToolsProtocolMethod(
                 &HSTRING::from("Runtime.evaluate"),
-                &HSTRING::from(r#"{"expression":"Boolean(document.querySelector('#vaultRun')) && !document.querySelector('#setup, #localWizard, #keeperRun') && !document.querySelector('#passwords').textContent.toLowerCase().includes('keepass')","returnByValue":true}"#), &verify
+                &HSTRING::from(r#"{"expression":"Boolean(document.querySelector('#subvault-import [data-action=subvaultOpen]')?.getClientRects().length) && Boolean(document.querySelector('#password-import [data-action=vaultOpen]')?.getClientRects().length) && Boolean(document.querySelector('#password-import [data-action=vaultImport]')?.getClientRects().length) && Boolean(document.querySelector('#vaultRun')) && !document.querySelector('#setup, #localWizard, #keeperRun') && !document.querySelector('#passwords').textContent.toLowerCase().includes('keepass')","returnByValue":true}"#), &verify
             ).unwrap();
         }
         wait(
             || checked.get(),
-            "native password Settings contains no KeePass integration",
+            "native Passwords settings shows SubVault and Bitwarden handoffs without a browser importer",
         );
         let panel_index = f.tabs.borrow().active;
         f.close_tab(panel_index);

@@ -7,7 +7,7 @@ mod probe;
 #[cfg(windows)]
 mod runner;
 #[cfg(windows)]
-pub use runner::{check_process, launch, open_desktop};
+pub use runner::{check_process, launch, open_desktop, open_subvault, subvault_status};
 
 pub fn guide(action: &str) -> Option<&'static str> {
     match action {

@@ -29,6 +29,7 @@
     <symbol id="i-add" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
     <symbol id="i-open" viewBox="0 0 24 24"><path d="M6 18 19 5M7 5h12v12"/></symbol>
     <symbol id="i-image" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 18 6-6 4 4 4-5 5 5"/><circle cx="8" cy="9" r="1"/></symbol>
+    <symbol id="i-webapps" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M7 6.5h.01M10 6.5h.01"/></symbol>
   </defs>
 </svg>
 <aside>
@@ -184,6 +185,27 @@
 
   <section id="passwords" hidden>
     <h1>Passwords</h1>
+    <div class="panel vaultIntro" id="subvault-import">
+      <div>
+        <h2>Bring your saved passwords to SubVault</h2>
+        <p>Open your local SubVault app, unlock your vault, then use its Import control. Sub Search never sees your passwords and this does not enable browser autofill or move signed-in website sessions.</p>
+        <div class="vaultButtons">
+          <button class="primary" data-action="subvaultOpen" disabled>Open SubVault</button>
+        </div>
+      </div>
+    </div>
+    <div class="panel vaultIntro" id="password-import">
+      <div>
+        <h2>Bring your saved passwords to Bitwarden</h2>
+        <p>In the Bitwarden desktop app, open File, then Import data. Choose your browser and profile, then confirm the direct import if available. Use the desktop installer from Bitwarden, not an app-store build, for this option.</p>
+        <p>Sub Search opens Bitwarden for you. It does not import cookies, read saved passwords, or enable autofill in Sub Search.</p>
+        <div class="vaultButtons">
+          <button class="primary" data-action="vaultOpen">Open Bitwarden to import</button>
+          <button data-action="vaultDownload">Get Bitwarden</button>
+          <button data-action="vaultImport">Import instructions</button>
+        </div>
+      </div>
+    </div>
     <details id="cloudOptions">
       <summary>Bitwarden and phone sync <span>Optional · uses the internet</span></summary>
     <div class="panel vaultIntro">
@@ -191,10 +213,6 @@
       <div>
         <h2>Bitwarden</h2>
         <p>Keep your encrypted vault in Bitwarden. Use its desktop app to generate passwords and sync them with your phone.</p>
-        <div class="vaultButtons">
-          <button class="primary" data-action="vaultOpen">Open Bitwarden</button>
-          <button data-action="vaultDownload">Get Bitwarden</button>
-        </div>
       </div>
     </div>
     <h2>Browser compatibility</h2>
@@ -220,7 +238,6 @@
       <div class="row"><div>Phone sync<p>Use the same Bitwarden account on Android or iPhone.</p></div><button data-action="vaultMobile">Phone setup</button></div>
       <div class="row"><div>Windows Hello and biometrics<p>Enable unlock in the Bitwarden app on each device.</p></div><button data-action="vaultHello">Unlock guide</button></div>
       <div class="row"><div>Password generator<p>Create and save a unique password in Bitwarden.</p></div><button data-action="vaultGenerator">Generator guide</button></div>
-      <div class="row"><div>Moving from Opera GX<p>Review Bitwarden’s instructions first. Only you start an import, in Bitwarden. Keep your current vault until you verify your logins.</p></div><button data-action="vaultImport">Import guide</button></div>
     </div>
     </details>
   </section>
@@ -264,6 +281,22 @@
     <div class="panel"><div class="row"><div>Browser extension support<p>Sub Search uses Microsoft WebView2. Normal tabs do not load browser extensions. The Bitwarden preview runs separately in a temporary profile.</p></div></div>
       <div class="row"><div>Built-in protection<p>Manage the ad and tracker filters included with Sub Search.</p></div><button data-page="privacy">Open privacy settings</button></div>
     </div>
+  </section>
+
+  <section id="webapps" hidden>
+    <h1>Web apps</h1>
+    <p>Turn a website into its own app window. Each app uses the Sub Search engine and its updates, with a separate local profile for that app's cookies, cache and sign-ins.</p>
+    <h2>New web app</h2>
+    <form class="panel row" id="webappForm">
+      <input id="webappName" required maxlength="64" placeholder="Name" aria-label="Name" autocomplete="off">
+      <input id="webappIcon" maxlength="8" placeholder="Icon" aria-label="Icon" autocomplete="off">
+      <input id="webappUrl" type="url" required placeholder="https://example.com" aria-label="Address" autocomplete="off" spellcheck="false">
+      <button class="primary">Create app</button>
+    </form>
+    <p class="note">Icon is a short letter or emoji shown in this list. Leave it empty to use the first letter of the name.</p>
+    <h2>Packaged apps</h2>
+    <div class="panel" id="webappList"></div>
+    <p class="note">Create app adds a shortcut to the Start menu under Sub Search Apps and to your Desktop. Shortcuts open the Sub Search launcher, so browser updates also update the app window. Removing an app deletes its shortcuts and its own local app data. Bookmarks, history and settings stay in place.</p>
   </section>
 
   <section id="updates" hidden>

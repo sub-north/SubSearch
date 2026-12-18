@@ -49,24 +49,7 @@ impl Frame {
                 json!({"url":"","title":""})
             });
         }
-        let existing = self
-            .tabs
-            .borrow()
-            .items
-            .iter()
-            .position(|t| t.section.is_some());
-        if let Some(index) = existing {
-            let active = index == self.tabs.borrow().active;
-            self.tabs.borrow_mut().items[index].section = Some(section);
-            self.select_tab(index);
-            if self.browser().is_none() {
-                self.load(PANEL);
-            } else if active {
-                self.send_state(self.panel_target.take(), None);
-            }
-        } else {
-            self.new_tab(PANEL, Some(section))
-        }
+        self.show_native_settings(section);
     }
     pub(super) fn send_state(&self, section: Option<&str>, error: Option<String>) {
         if self.tabs.borrow().current().section.is_none() {
@@ -80,6 +63,17 @@ impl Frame {
                 state["vault"] = json!(&*report);
             }
             state["current"] = self.panel_context.borrow().clone();
+            state["subvaultError"] = json!(crate::vault::subvault_status());
+            let mut error = error;
+            match crate::webapps::list() {
+                Ok(apps) => state["webapps"] = json!(apps),
+                Err(e) => {
+                    state["webapps"] = json!([]);
+                    if error.is_none() {
+                        error = Some(e);
+                    }
+                }
+            }
             if let Some(s) = section {
                 state["section"] = json!(s);
             }
@@ -235,12 +229,39 @@ impl Frame {
             "vpnHelp" => self.new_tab(SPLIT_HELP, None),
             "vaultCheck" => self.check_vault(crate::vault::Provider::Bitwarden)?,
 
+            "subvaultOpen" => {
+                if msg.as_object().is_none_or(|o| o.len() != 1) {
+                    return Err("Invalid SubVault request.".into());
+                }
+                crate::vault::open_subvault()?;
+            }
             "vaultOpen" => crate::vault::open_desktop()?,
             key if key.starts_with("vault") => {
                 let guide = crate::vault::guide(key).ok_or("Unknown Bitwarden guide.")?;
                 self.new_tab(guide, None);
             }
             "vpn" | "vpnConnect" | "vpnDisconnect" => self.nordvpn(action)?,
+            "webappCreate" => {
+                if msg.as_object().is_none_or(|o| o.len() != 4) {
+                    return Err("Invalid web app request.".into());
+                }
+                let field = |key: &str| msg[key].as_str().ok_or("Missing web app field.");
+                crate::webapps::create(field("name")?, field("icon")?, field("url")?)?;
+            }
+            "webappOpen" => {
+                if msg.as_object().is_none_or(|o| o.len() != 2) {
+                    return Err("Invalid web app request.".into());
+                }
+                let id = msg["id"].as_str().ok_or("Missing web app.")?;
+                crate::webapps::launch(id)?;
+            }
+            "webappRemove" => {
+                if msg.as_object().is_none_or(|o| o.len() != 2) {
+                    return Err("Invalid web app request.".into());
+                }
+                let id = msg["id"].as_str().ok_or("Missing web app.")?;
+                crate::webapps::remove(id)?;
+            }
             "networkSettings" => {
                 // Fixed OS Settings URI. No page-controlled path or arguments.
                 let result = unsafe {

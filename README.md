@@ -1,6 +1,8 @@
-# Sub Search 0.9 Preview 3 for Windows x64
+# Sub Search
 
-This is a local candidate. It does not replace the installed copy. Run from the candidate folder with its WebView2 loader alongside the executable. Use the isolated launcher to test without touching existing browser data.
+**0.9.0 Preview 3 · Windows x64**
+
+This repository contains the Preview 3 source. It is not a published installer and does not update an installed copy. Run from the candidate folder with its WebView2 loader alongside the executable. Use the isolated launcher to test without touching existing browser data.
 
 ## Updating
 
@@ -16,7 +18,7 @@ The check uses a separate WinHTTP session with cookies and authentication disabl
 
 Closing the browser saves open page addresses and their order locally when browsing history is on. On restart the selected tab loads first; the other saved tabs load when selected. Settings, temporary login windows and sensitive callback URLs aren't reopened. This is not browsing-history replay or form recovery.
 
-The old KeePass onboarding and integration are removed. Existing external password stores and profile files are not migrated or deleted. Sub Search does not save or autofill passwords. The separate opt-in Bitwarden compatibility check remains available in Settings.
+The old KeePass onboarding and integration are removed. Existing external password stores and profile files are not migrated or deleted. This source revision does not save or autofill passwords. The separately tested Sub Vault link is not included in this revision. The separate opt-in Bitwarden compatibility check remains available in Settings.
 
 ## Browser features
 

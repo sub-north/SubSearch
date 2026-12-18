@@ -50,7 +50,7 @@
     panel.setAttribute('aria-label', 'Translate to English');
     Object.assign(panel.style, {
       font: '16px/1.5 system-ui', maxWidth: 'min(24em, 80vw)', padding: '1.3em',
-      color: '#f1f6ff', background: '#152538', border: '1px solid #52677d', borderRadius: '12px'
+      color: '#f1f6ff', background: '#152538', border: '1px solid #52677d', borderRadius: '0'
     });
     const title = document.createElement('strong');
     title.textContent = 'Translate to English';
@@ -66,11 +66,13 @@
       panel.append(item);
     }
     button('Close', dismiss);
-    if (setup) button('Download and translate', () => {
-      panel.remove();
-      panel = undefined;
-      run(setup);
-    });
+    if (setup) {
+      button('Download and translate', () => {
+        panel.remove();
+        panel = undefined;
+        run(setup);
+      });
+    }
     panel.oncancel = dismiss;
     document.body.append(panel);
     panel.showModal();
@@ -183,23 +185,71 @@
       if (!changes.length) explain('No visible text could be translated on this page.');
     });
   }
+  async function onlineFallback() {
+    if (!manual) return;
+    const nodes = await collect();
+    if (signal.aborted || !nodes.length) {
+      explain('No visible text could be translated on this page.');
+      return;
+    }
+    const cache = new Map();
+    let translatedCount = 0;
+    for (const node of nodes.slice(0, 80)) {
+      if (signal.aborted) return;
+      const before = node.data;
+      const text = before.trim();
+      if (text.length < 3 || text.length > 480 || !/\p{L}/u.test(text) || /^https?:\/\//i.test(text)) continue;
+      if (!cache.has(text)) {
+        try {
+          const url = 'https://api.mymemory.translated.net/get?langpair=autodetect|en&q=' + encodeURIComponent(text);
+          const res = await fetch(url, { signal });
+          if (!res.ok) continue;
+          const data = await res.json();
+          const detected = String(data?.responseData?.detectedLanguage || '').toLowerCase();
+          const out = String(data?.responseData?.translatedText || '').trim();
+          const ok = data?.responseStatus === 200;
+          if (!ok || !out || detected === 'en' || detected.startsWith('en-') ||
+              /PLEASE SELECT TWO DISTINCT LANGUAGES|MYMEMORY WARNING|QUERY LENGTH LIMIT/i.test(out)) {
+            cache.set(text, text);
+          } else {
+            cache.set(text, out);
+          }
+        } catch {
+          if (!translatedCount) {
+            explain('This page blocks in-page translation requests (site CSP).');
+          }
+          return;
+        }
+      }
+      const result = cache.get(text);
+      if (!result || result === text || node.data !== before) continue;
+      const after = before.replace(text, () => result);
+      node.data = after;
+      changes.push([new WeakRef(node), before, after]);
+      translatedCount++;
+    }
+    if (!translatedCount) explain('No non-English text needed translating on this page.');
+  }
   await run(async () => {
     if (!globalThis.isSecureContext || typeof globalThis.Translator?.availability !== 'function' ||
         typeof globalThis.Translator?.create !== 'function' || !document.body.checkVisibility) {
-      explain('On-device translation is unavailable here. Use HTTPS and a current WebView2 Runtime. If support is missing, try the site’s English version or an offline translation app.');
-      return;
+      return onlineFallback();
     }
-    const source = language(document.body.lang) || language(document.documentElement.lang);
-    if (source && source !== 'und') return translate(source);
+    const declared = language(document.body.lang) || language(document.documentElement.lang);
     const detector = globalThis.LanguageDetector;
-    if (!detector?.availability || !detector?.create) return translate(undefined);
+    if (declared && declared !== 'und' && (declared !== 'en' || !manual || !detector?.availability || !detector?.create)) {
+      return translate(declared);
+    }
+    if (!detector?.availability || !detector?.create) return onlineFallback();
+    const status = await detector.availability({});
+    if (status === 'unavailable') return onlineFallback();
     await withModel(detector, {}, 'language detection', async model => {
       const nodes = await collect();
       if (signal.aborted) return;
       const sample = nodes.filter(node => eligible(node)).map(node => node.data).join(' ').slice(0, 1200);
-      if (!sample) return translate(undefined);
+      if (!sample) return onlineFallback();
       const [best] = await model.detect(sample, { signal });
-      if (!signal.aborted) await translate(best?.confidence >= 0.75 ? language(best.detectedLanguage) : undefined);
+      if (!signal.aborted) await translate(best?.confidence >= 0.6 ? language(best.detectedLanguage) : declared);
     });
   });
 })

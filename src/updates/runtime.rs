@@ -28,8 +28,7 @@ fn mode() -> Mode {
     }
 }
 
-pub fn launcher() -> Option<PathBuf> {
-    let exe = env::current_exe().ok()?;
+fn launcher_path(exe: &Path) -> Option<PathBuf> {
     let folder = exe.parent()?;
     let root = if folder.file_name()?.to_str() == Some(&format!("build-{BUILD}"))
         && folder.parent()?.file_name()?.to_str() == Some(UPDATES)
@@ -39,6 +38,10 @@ pub fn launcher() -> Option<PathBuf> {
         folder
     };
     Some(root.join(EXE))
+}
+
+pub fn launcher() -> Option<PathBuf> {
+    launcher_path(&env::current_exe().ok()?)
 }
 
 fn here() -> Option<Installation> {
@@ -56,13 +59,23 @@ fn program(path: &Path) -> Command {
     cmd
 }
 
+// Launch the selected build for the same user intent. App mode keeps its app
+// id across the handoff; other launcher flags are not copied.
+fn handoff(path: &Path, args: impl IntoIterator<Item = std::ffi::OsString>) -> Command {
+    let mut cmd = program(path);
+    cmd.args(crate::webapps::updater_args(args));
+    cmd
+}
+
 pub fn redirect() -> bool {
     if mode() != Mode::Normal {
         return false;
     }
     let Some(i) = here() else { return false };
     if let Ok(Some(app)) = i.next_program() {
-        return program(&app.program).spawn().is_ok();
+        return handoff(&app.program, env::args_os().skip(1))
+            .spawn()
+            .is_ok();
     }
     false
 }
@@ -172,6 +185,8 @@ fn boot(path: &Path) -> bool {
         return false;
     };
     let Some(mut pipe) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
         return false;
     };
     let (tx, rx) = mpsc::channel();
@@ -222,6 +237,59 @@ pub fn restart(n: u32) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn launcher_path_resolves_root_and_versioned_slot() {
+        let root = Path::new(r"C:\Apps\Sub Search");
+        assert_eq!(launcher_path(&root.join(EXE)), Some(root.join(EXE)));
+        let slot = root.join(UPDATES).join(format!("build-{BUILD}")).join(EXE);
+        assert_eq!(launcher_path(&slot), Some(root.join(EXE)));
+        let older = root.join("build-2").join(EXE);
+        assert_eq!(launcher_path(&older), Some(older));
+        let nested = root
+            .join("nested")
+            .join(UPDATES)
+            .join(format!("build-{BUILD}"))
+            .join(EXE);
+        assert_eq!(launcher_path(&nested), Some(root.join("nested").join(EXE)));
+        assert_eq!(launcher_path(Path::new("")), None);
+    }
+
+    #[test]
+    fn build_handoff_keeps_app_mode_and_drops_other_flags() {
+        let build = Path::new(r"C:\Sub Search\Sub Search Updates\build-9004\Sub Search.exe");
+        let args = |items: &[&str]| -> Vec<std::ffi::OsString> {
+            items.iter().map(std::ffi::OsString::from).collect()
+        };
+
+        let cmd = handoff(
+            build,
+            args(&["--sub-search-app", "youtube-1a2b3c4d", "--candidate"]),
+        );
+        assert_eq!(cmd.get_program(), build.as_os_str());
+        assert_eq!(cmd.get_current_dir(), build.parent());
+        let forwarded: Vec<_> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(forwarded, ["--sub-search-app", "youtube-1a2b3c4d"]);
+        assert_eq!(
+            crate::webapps::parse_launch(cmd.get_args().map(|arg| arg.to_os_string())),
+            Some(crate::webapps::App {
+                id: "youtube-1a2b3c4d".into()
+            })
+        );
+
+        // Ordinary browser launches and other flags reach the build unchanged.
+        let plain = handoff(build, args(&["--load-home"]));
+        assert_eq!(plain.get_args().count(), 0);
+        let equals = handoff(build, args(&["--sub-search-app=notes-0a1b2c3d"]));
+        let equals: Vec<_> = equals
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(equals, ["--sub-search-app=notes-0a1b2c3d"]);
+    }
+
     #[test]
     #[ignore = "Requires a disposable build of tests/fixtures/update_boot.rs"]
     fn signed_windows_handoff_then_failed_restart_falls_back() {

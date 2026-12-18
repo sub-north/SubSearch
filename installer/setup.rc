@@ -16,6 +16,7 @@ BEGIN
       VALUE "ProductName", "Sub Search\0"
       VALUE "FileVersion", "0.9.0 preview 3\0"
       VALUE "ProductVersion", "0.9.0 preview 3\0"
+      VALUE "InternalName", "sub-search-setup\0"
       VALUE "OriginalFilename", "Sub Search Setup.exe\0"
     END
   END

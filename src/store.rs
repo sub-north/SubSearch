@@ -14,6 +14,7 @@ use url::{Host, Url};
 const MAX_HISTORY: usize = 500;
 const MAX_BOOKMARKS: usize = 1000;
 const MAX_RULES: usize = 512;
+const MAX_TYPED: usize = 250;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 // The 0.6 reader rejects unknown JSON fields. Keep the one bit that distinguishes
 // an explicit return to the old defaults outside its profile schema.
@@ -60,6 +61,16 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn snapshot_bool(&self, key: &str) -> bool {
+        match key {
+            "ads" => self.ads,
+            "trackers" => self.trackers,
+            "record_history" => self.record_history,
+            "translate" => self.translate,
+            "auto_group" => self.auto_group,
+            _ => false,
+        }
+    }
     fn legacy_search_pair(&self) -> bool {
         self.search == "duckduckgo" && self.home_search == "google"
     }
@@ -225,9 +236,29 @@ impl Data {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TypedEntry {
+    pub text: String,
+    #[serde(default)]
+    pub count: u32,
+    #[serde(default)]
+    pub time: u64,
+    #[serde(default)]
+    pub is_url: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SuggestionLog {
+    #[serde(default)]
+    pub typed: Vec<TypedEntry>,
+    #[serde(default)]
+    pub visit_counts: std::collections::BTreeMap<String, u32>,
+}
+
 #[derive(Default)]
 pub struct Store {
     pub data: RefCell<Data>,
+    suggestion_log: RefCell<SuggestionLog>,
     path: Option<PathBuf>,
     load_error: Option<String>,
     save_error: RefCell<Option<String>>,
@@ -255,6 +286,18 @@ impl Store {
                 store.load_error = Some(format!(
                     "Could not read glass.json. The original file was preserved. {e}"
                 ))
+            }
+        }
+        if let Ok(file) = File::open(dir.join("suggestions.json")) {
+            let mut bytes = Vec::new();
+            if file
+                .take((MAX_BYTES + 1) as u64)
+                .read_to_end(&mut bytes)
+                .is_ok()
+                && bytes.len() <= MAX_BYTES
+                && let Ok(log) = serde_json::from_slice::<SuggestionLog>(&bytes)
+            {
+                *store.suggestion_log.get_mut() = log;
             }
         }
         store.path = Some(path);
@@ -313,6 +356,103 @@ impl Store {
         })
     }
 
+    fn save_suggestions(&self) {
+        let Some(path) = &self.path else { return };
+        let _ = write_data(
+            &path.with_file_name("suggestions.json"),
+            &*self.suggestion_log.borrow(),
+        );
+    }
+
+    pub fn record_typed(&self, raw: &str) {
+        if !self.data.borrow().settings.record_history {
+            return;
+        }
+        let text: String = raw
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(256)
+            .collect();
+        if text.is_empty() {
+            return;
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let is_url = crate::navigation::looks_like_url(&text);
+        {
+            let mut log = self.suggestion_log.borrow_mut();
+            let count = if let Some(pos) = log
+                .typed
+                .iter()
+                .position(|e| e.text.eq_ignore_ascii_case(&text))
+            {
+                let prev = log.typed.remove(pos);
+                prev.count.saturating_add(1)
+            } else {
+                1
+            };
+            log.typed.insert(
+                0,
+                TypedEntry {
+                    text,
+                    count,
+                    time: now,
+                    is_url,
+                },
+            );
+            log.typed.truncate(MAX_TYPED);
+        }
+        self.save_suggestions();
+    }
+
+    pub fn remove_typed(&self, raw: &str) {
+        let target = raw.trim();
+        let changed = {
+            let mut log = self.suggestion_log.borrow_mut();
+            let before = log.typed.len();
+            log.typed
+                .retain(|e| !e.text.eq_ignore_ascii_case(target));
+            log.typed.len() != before
+        };
+        if changed {
+            self.save_suggestions();
+        }
+    }
+
+    pub fn clear_typed(&self) {
+        let changed = {
+            let mut log = self.suggestion_log.borrow_mut();
+            let had = !log.typed.is_empty();
+            log.typed.clear();
+            had
+        };
+        if changed {
+            self.save_suggestions();
+        }
+    }
+
+    pub fn suggestions(&self, prefix: &str, limit: usize) -> Vec<crate::navigation::Suggestion> {
+        let data = self.data.borrow();
+        let log = self.suggestion_log.borrow();
+        crate::navigation::suggest(
+            prefix,
+            &log.typed,
+            &data.bookmarks,
+            &data.history,
+            &log.visit_counts,
+            limit,
+        )
+    }
+
+    pub fn inline_completion(&self, prefix: &str) -> Option<String> {
+        self.suggestions(prefix, 4)
+            .into_iter()
+            .find_map(|s| s.inline_suffix)
+    }
+
     pub fn visit(&self, url: &str, title: &str) {
         if !self.data.borrow().settings.record_history {
             return;
@@ -328,6 +468,21 @@ impl Store {
         {
             return;
         }
+        {
+            let mut log = self.suggestion_log.borrow_mut();
+            let count = log.visit_counts.entry(entry.url.clone()).or_insert(0);
+            *count = count.saturating_add(1);
+            if log.visit_counts.len() > 512 {
+                let mut pairs: Vec<(String, u32)> = log
+                    .visit_counts
+                    .iter()
+                    .map(|(k, v)| (k.clone(), *v))
+                    .collect();
+                pairs.sort_by(|a, b| b.1.cmp(&a.1));
+                pairs.truncate(384);
+                log.visit_counts = pairs.into_iter().collect();
+            }
+        }
         // Report the first failure of an episode without interrupting each page.
         let result = self.update(|data| {
             data.history.retain(|e| e.url != entry.url);
@@ -335,6 +490,9 @@ impl Store {
             data.history.truncate(MAX_HISTORY);
             Ok(())
         });
+        if result.is_ok() {
+            self.save_suggestions();
+        }
         let failed_before = self.visit_failed.replace(result.is_err());
         if let Err(e) = result
             && !failed_before

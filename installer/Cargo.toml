@@ -2,6 +2,8 @@
 name = "sub-search-setup"
 version = "0.9.0-preview.3"
 edition = "2024"
+description = "Per-user Windows x64 setup for Sub Search"
+repository = "https://github.com/sub-north/SubSearch"
 publish = false
 
 [target.'cfg(windows)'.dependencies]

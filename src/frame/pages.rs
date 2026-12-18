@@ -110,9 +110,22 @@ impl Frame {
     pub(super) fn select_tab(&self, index: usize) {
         let old = self.browser();
         let id = self.active_id();
-        self.tabs.borrow_mut().select(index);
+        let was_snoozed = {
+            let mut d = self.tabs.borrow_mut();
+            let was = d.items.get(index).is_some_and(|t| t.snoozed);
+            if let Some(tab) = d.items.get_mut(index) {
+                tab.snoozed = false;
+            }
+            d.select(index);
+            was
+        };
         if self.active_id() != id {
             self.switch(old)
+        } else if was_snoozed {
+            if let Some(web) = self.browser() {
+                web.resume();
+            }
+            self.render();
         }
     }
     pub(super) fn close_tab(&self, index: usize) {
@@ -170,6 +183,7 @@ impl Frame {
         self.switch(None);
     }
     pub(super) fn switch(&self, old: Option<Browser>) {
+        self.native_settings.borrow_mut().open = false;
         self.cancel_trial();
         // All Home tabs share the same surface. Redraw on a URL change
         // or when focus/selection actually changes, not on every Ctrl+Tab.
@@ -266,6 +280,19 @@ impl Frame {
             return;
         };
         let active = self.active_id() == id;
+        #[cfg(feature = "autofill-candidate")]
+        if action == super::AUTOFILL_READY {
+            web.finish_autofill(
+                active
+                    && self
+                        .tabs
+                        .borrow()
+                        .items
+                        .iter()
+                        .any(|t| t.id == id && !t.overlay && t.popup_parent.is_none()),
+            );
+            return;
+        }
         let overlay = self
             .tabs
             .borrow()
@@ -377,6 +404,10 @@ impl Frame {
                 } else {
                     self.render()
                 }
+                #[cfg(feature = "autofill-candidate")]
+                if visited && active && !transient {
+                    web.start_autofill(windows::Win32::Foundation::HWND(self.hwnd), id);
+                }
                 if visited && url != HOME && !panel && url != PANEL {
                     self.store.visit(&url, &title);
                     if let Some(error) = self.store.take_visit_notice() {
@@ -419,6 +450,63 @@ impl Frame {
             }
             _ => {}
         }
+    }
+    /// The Snooze button in the tab strip. Suspends every inactive tab that
+    /// has a live surface and is not navigating. WebView2 may decline a
+    /// suspension (visible or audio-playing pages); those keep their
+    /// controller and history and simply stay awake. Selecting a snoozed tab
+    /// resumes it through `switch`.
+    pub(super) fn snooze_tab(&self, index: usize) {
+        let (target_id, web, was_active, fallback) = {
+            let mut d = self.tabs.borrow_mut();
+            let len = d.items.len();
+            let was_active = index == d.active;
+            if index >= len || (was_active && len <= 1) {
+                return;
+            }
+            let tab = &mut d.items[index];
+            tab.snoozed = true;
+            tab.loading = false;
+            let web = tab.web.take();
+            let id = tab.id;
+            let fallback = if was_active {
+                (0..len)
+                    .filter(|&j| j != index)
+                    .find(|&j| {
+                        !d.items[j].snoozed
+                            && !d.items[j].web.as_ref().is_some_and(|w| w.suspended())
+                    })
+                    .or_else(|| Some(if index > 0 { index - 1 } else { 1 }))
+            } else {
+                None
+            };
+            (id, web, was_active, fallback)
+        };
+        self.cancel_request(target_id);
+        if was_active
+            && let Some(other) = fallback
+        {
+            self.tabs.borrow_mut().items[other].snoozed = false;
+            self.select_tab(other);
+        }
+        if let Some(web) = web {
+            Self::dispose(web);
+        }
+        self.render();
+    }
+    pub(super) fn snooze_inactive_tabs(&self) {
+        let candidates: Vec<Browser> = {
+            let d = self.tabs.borrow();
+            d.snoozable()
+                .into_iter()
+                .filter_map(|i| d.items[i].web.clone())
+                .filter(|w| !w.suspended())
+                .collect()
+        };
+        for web in candidates {
+            web.suspend();
+        }
+        self.render();
     }
     pub(super) fn sleep_tabs(&self) {
         let minutes = self.store.data.borrow().settings.sleep_minutes;

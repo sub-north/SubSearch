@@ -204,12 +204,12 @@ pub fn draw_palette(
     Some(out)
 }
 
-pub fn rounded(pix: &mut Pixmap, area: Area, radius: f32, [r, g, b, a]: [u8; 4]) {
+pub fn rounded(pix: &mut Pixmap, area: Area, _radius: f32, [r, g, b, a]: [u8; 4]) {
     let x = area.x as f32;
     let y = area.y as f32;
     let right = x + area.w as f32;
     let bottom = y + area.h as f32;
-    let radius = radius.min(area.w.min(area.h) as f32 * 0.5);
+    let radius = 0.;
     let mut path = PathBuilder::new();
     path.move_to(x + radius, y);
     path.line_to(right - radius, y);
@@ -234,12 +234,20 @@ pub fn rounded(pix: &mut Pixmap, area: Area, radius: f32, [r, g, b, a]: [u8; 4])
     }
 }
 
-pub fn paint_label(pix: &mut Pixmap, area: Area, coverage: &[u8], placeholder: bool) {
+pub fn paint_label(pix: &mut Pixmap, area: Area, coverage: &[u8], opacity: u8) {
+    paint_label_mut(&mut pix.as_mut(), area, coverage, opacity);
+}
+
+pub fn paint_label_mut(
+    pix: &mut tiny_skia::PixmapMut<'_>,
+    area: Area,
+    coverage: &[u8],
+    opacity: u8,
+) {
     let (w, h) = (area.w as usize, area.h as usize);
     if coverage.len() != w * h || w == 0 {
         return;
     }
-    let opacity = if placeholder { 211 } else { 250 };
     let stride = pix.width() as usize;
     let pixels = pix.data_mut().as_chunks_mut::<4>().0;
     for (y, mask) in coverage.chunks_exact(w).enumerate() {
@@ -248,7 +256,7 @@ pub fn paint_label(pix: &mut Pixmap, area: Area, coverage: &[u8], placeholder: b
             if *coverage == 0 {
                 continue;
             }
-            let a = (*coverage as u16) * opacity / 255;
+            let a = (*coverage as u16) * opacity as u16 / 255;
             for channel in dst {
                 *channel = (a + (*channel as u16 * (255 - a) + 127) / 255) as u8;
             }
@@ -454,10 +462,24 @@ fn label_preserves_transparency_outside_glyphs() {
     let mut mask = vec![0; (l.edit.w * l.edit.h) as usize];
     let original = pix.data().as_chunks::<4>().0[offset + 1];
     mask[0] = 255;
-    paint_label(&mut pix, l.edit, &mask, true);
+    paint_label(&mut pix, l.edit, &mask, 211);
     let data = pix.data().as_chunks::<4>().0;
     assert!(data[offset][3] > 210);
     assert_eq!(data[offset + 1], original);
+}
+
+#[test]
+fn label_opacity_dims_snoozed_tabs() {
+    let mut dim = Pixmap::new(80, 24).unwrap();
+    let mut bright = Pixmap::new(80, 24).unwrap();
+    let area = Area::new(4, 4, 72, 16);
+    let mut mask = vec![0u8; (area.w * area.h) as usize];
+    mask[0] = 255;
+    paint_label(&mut dim, area, &mask, 122);
+    paint_label(&mut bright, area, &mask, 250);
+    let peak = |p: &Pixmap| p.data().as_chunks::<4>().0.iter().map(|px| px[3]).max().unwrap();
+    let (d, b) = (peak(&dim), peak(&bright));
+    assert!(d < b && d > 80 && b > 200, "dim {d} vs bright {b}");
 }
 
 #[test]

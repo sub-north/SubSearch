@@ -49,6 +49,161 @@ pub fn open_desktop() -> Result<(), String> {
         .map_err(|_| "Windows could not launch Bitwarden. Try the Start menu.".into())
 }
 
+const UPDATER_PIN: Option<&str> = option_env!("SUBVAULT_UPDATER_SHA256");
+const NO_HELPER: &str = "Trusted Sub Vault launcher missing. Repair Sub Vault before opening it.";
+const UNSAFE_HELPER: &str =
+    "Sub Vault launcher could not be verified. Repair Sub Vault before opening it.";
+const NO_VAULT: &str = "Sub Vault not found. Install it before opening.";
+
+fn checked_entry(path: &Path, directory: bool) -> Result<bool, &'static str> {
+    use std::os::windows::fs::MetadataExt;
+    match fs::symlink_metadata(path) {
+        Ok(m)
+            if m.file_attributes() & 0x400 == 0
+                && (if directory { m.is_dir() } else { m.is_file() }) =>
+        {
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        _ => Err(UNSAFE_HELPER),
+    }
+}
+
+fn subvault_command(
+    root: &Path,
+    pin: Option<&str>,
+) -> Result<(Command, Option<File>), &'static str> {
+    if !root.is_absolute() {
+        return Err(NO_VAULT);
+    }
+    let programs = root.join("Programs");
+    if !checked_entry(root, true)? || !checked_entry(&programs, true)? {
+        return Err(NO_VAULT);
+    }
+    let helper_dir = programs.join("SubVaultUpdater");
+    let helper = helper_dir.join("SubVaultUpdater.exe");
+    let marker = programs.join(".subvault-update-pending");
+    let (exe, lock) = if checked_entry(&helper_dir, true)? {
+        if !checked_entry(&helper, false)? {
+            return Err(NO_HELPER);
+        }
+        let pin = pin.ok_or(UNSAFE_HELPER)?;
+        let file = File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&helper)
+            .map_err(|_| UNSAFE_HELPER)?;
+        let mut bytes = Vec::new();
+        (&file)
+            .take(4 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| UNSAFE_HELPER)?;
+        if bytes.len() > 4 * 1024 * 1024
+            || !digest(&bytes).is_some_and(|d| d.eq_ignore_ascii_case(pin))
+        {
+            return Err(UNSAFE_HELPER);
+        }
+        (helper, Some(file))
+    } else {
+        if pin.is_some() || checked_entry(&marker, false)? {
+            return Err(NO_HELPER);
+        }
+        let dir = programs.join("SubVault");
+        let exe = dir.join("SubVault.exe");
+        if !checked_entry(&dir, true)? || !checked_entry(&exe, false)? {
+            return Err(NO_VAULT);
+        }
+        (exe, None)
+    };
+    let mut command = Command::new(&exe);
+    command.current_dir(exe.parent().expect("fixed installation path"));
+    Ok((command, lock))
+}
+
+fn configured_subvault() -> Result<(Command, Option<File>), &'static str> {
+    let root = std::env::var_os("LOCALAPPDATA").ok_or(NO_VAULT)?;
+    subvault_command(Path::new(&root), UPDATER_PIN)
+}
+
+pub fn subvault_status() -> Option<&'static str> {
+    use std::cell::RefCell;
+    thread_local! {
+        static CACHE: RefCell<Option<(Instant, Option<&'static str>)>> = const { RefCell::new(None) };
+    }
+    CACHE.with(|cell| {
+        if let Some((at, status)) = *cell.borrow()
+            && at.elapsed() < Duration::from_secs(15)
+        {
+            return status;
+        }
+        let status = configured_subvault().err();
+        *cell.borrow_mut() = Some((Instant::now(), status));
+        status
+    })
+}
+
+pub fn open_subvault() -> Result<(), String> {
+    let (mut command, _lock) = configured_subvault()?;
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| "Windows could not open Sub Vault. Try the Start menu.".into())
+}
+
+#[cfg(test)]
+mod subvault_handoff_tests {
+    use super::*;
+    #[test]
+    fn legacy_fallback_only_without_updater_or_pending_journal() {
+        let base = scratch().unwrap();
+        let p = base.join("Programs");
+        let app = p.join(r"SubVault\SubVault.exe");
+        fs::create_dir_all(app.parent().unwrap()).unwrap();
+        fs::write(&app, b"legacy").unwrap();
+        let (cmd, _) = subvault_command(&base, None).unwrap();
+        assert_eq!(cmd.get_program(), app.as_os_str());
+        assert_eq!(cmd.get_args().len(), 0);
+        assert!(subvault_command(&base, Some("pin")).is_err());
+        fs::write(p.join(".subvault-update-pending"), b"journal").unwrap();
+        assert!(subvault_command(&base, None).is_err());
+        assert!(cleanup(&base));
+    }
+    #[test]
+    fn actual_reviewed_helper_matches_production_pin() {
+        let Ok(source) = std::env::var("SUBVAULT_QA_HELPER_PATH") else {
+            return;
+        };
+        let base = scratch().unwrap();
+        let helper = base.join(r"Programs\SubVaultUpdater\SubVaultUpdater.exe");
+        fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        fs::copy(source, &helper).unwrap();
+        let (command, lock) = subvault_command(&base, UPDATER_PIN).unwrap();
+        assert_eq!(command.get_program(), helper.as_os_str());
+        assert_eq!(command.get_args().len(), 0);
+        drop(lock);
+        assert!(cleanup(&base));
+    }
+    #[test]
+    fn exact_pinned_helper_runs_without_app_and_no_args() {
+        let base = scratch().unwrap();
+        let p = base.join("Programs");
+        let helper = p.join(r"SubVaultUpdater\SubVaultUpdater.exe");
+        fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        fs::write(p.join(".subvault-update-pending"), b"journal").unwrap();
+        fs::write(&helper, b"trusted fixture").unwrap();
+        let pin = digest(b"trusted fixture").unwrap();
+        assert!(subvault_command(&base, None).is_err());
+        assert!(subvault_command(&base, Some("wrong")).is_err());
+        let (cmd, lock) = subvault_command(&base, Some(&pin)).unwrap();
+        assert_eq!(cmd.get_program(), helper.as_os_str());
+        assert_eq!(cmd.get_current_dir(), helper.parent());
+        assert_eq!(cmd.get_args().len(), 0);
+        assert!(lock.is_some());
+        drop(lock);
+        assert!(cleanup(&base));
+    }
+}
+
 pub(super) fn system_tool(name: &str) -> Option<Command> {
     use std::os::windows::ffi::OsStringExt;
     let mut chars = [0; 512];

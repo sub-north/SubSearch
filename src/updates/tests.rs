@@ -194,3 +194,101 @@ fn missing_or_invalid_active_build_falls_back_to_previous() {
     assert_eq!(i.ledger().unwrap().failed, BUILD + 2);
     assert_eq!(i.ledger().unwrap().active, BUILD + 1);
 }
+
+#[test]
+fn damaged_staged_slot_is_replaced_by_a_fresh_verified_download() {
+    let i = setup();
+    let first = stage(&i, BUILD + 1);
+    fs::write(i.slot(first.build).join(EXE), b"damaged").unwrap();
+    let (raw, _) = manifest::fixture(first.build, b"browser", b"loader");
+    let mut downloads = 0;
+    let again = i
+        .check(
+            |url, _| {
+                if url.ends_with("update.json") {
+                    Ok(raw.clone())
+                } else if url.ends_with("Sub-Search.exe") {
+                    downloads += 1;
+                    Ok(b"browser".to_vec())
+                } else {
+                    downloads += 1;
+                    Ok(b"loader".to_vec())
+                }
+            },
+            || {},
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(again, first);
+    assert_eq!(downloads, 2);
+    assert!(i.checked(first.build).is_some());
+    assert!(i.apply(first.build, |_| true).is_ok());
+}
+
+#[test]
+fn conflicting_signed_manifest_for_an_existing_build_stays_rejected() {
+    let i = setup();
+    let first = stage(&i, BUILD + 1);
+    let (raw, _) = manifest::fixture(BUILD + 1, b"different", b"loader");
+    let mut downloads = 0;
+    assert_eq!(
+        i.check(
+            |url, _| {
+                if url.ends_with("update.json") {
+                    Ok(raw.clone())
+                } else {
+                    downloads += 1;
+                    Ok(Vec::new())
+                }
+            },
+            || panic!()
+        ),
+        Err(Phase::Rejected)
+    );
+    assert_eq!(downloads, 0);
+    assert!(i.checked(first.build).is_some());
+    assert!(i.apply(first.build, |_| true).is_ok());
+}
+
+#[test]
+fn damaged_slot_with_unknown_file_is_left_alone_and_reported_as_paused() {
+    let i = setup();
+    let first = stage(&i, BUILD + 1);
+    fs::write(i.slot(first.build).join(EXE), b"damaged").unwrap();
+    fs::write(i.slot(first.build).join("unrelated.txt"), b"keep").unwrap();
+    let (raw, _) = manifest::fixture(first.build, b"browser", b"loader");
+    assert_eq!(
+        i.check(
+            |url, _| {
+                if url.ends_with("update.json") {
+                    Ok(raw.clone())
+                } else {
+                    panic!()
+                }
+            },
+            || panic!()
+        ),
+        Err(Phase::Paused)
+    );
+    assert_eq!(
+        fs::read(i.slot(first.build).join("unrelated.txt")).unwrap(),
+        b"keep"
+    );
+}
+
+#[test]
+fn only_the_immediately_previous_slot_is_kept_after_updates() {
+    let i = setup();
+    let first = stage(&i, BUILD + 1);
+    i.apply(first.build, |_| true).unwrap();
+    let second = stage(&i, BUILD + 2);
+    i.apply(second.build, |_| true).unwrap();
+    assert!(i.slot(first.build).exists());
+    let third = stage(&i, BUILD + 3);
+    i.apply(third.build, |_| true).unwrap();
+    assert!(!i.slot(first.build).exists());
+    assert!(i.slot(second.build).exists());
+    assert!(i.slot(third.build).exists());
+    assert_eq!(i.ledger().unwrap().active, third.build);
+    assert_eq!(i.ledger().unwrap().previous, second.build);
+}

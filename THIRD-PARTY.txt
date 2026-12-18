@@ -1,4 +1,4 @@
-Sub Search 0.9 preview 1  |  Third-party software
+Sub Search 0.9.0 Preview 3  |  Third-party software
 
 Microsoft.Web.WebView2 1.0.3800.47 (WebView2Loader.dll, Microsoft Corporation)
 https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47

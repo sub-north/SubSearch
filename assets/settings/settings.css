@@ -473,3 +473,6 @@ body.onboarding {
   #setupChoices { margin-top:18px }
   #setupChoices button { padding-block:13px }
 }
+
+/* Keep application controls square, including dialog and pseudo-element chrome. */
+*, *::before, *::after { border-radius: 0 !important; }

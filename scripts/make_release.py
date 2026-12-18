@@ -66,13 +66,29 @@ def make_release(args):
     })
 
     args.out.mkdir()
-    for name, data in [
-        ("Sub-Search.exe", exe),
-        ("WebView2Loader.dll", dll),
-        ("update.json", envelope),
-    ]:
-        with (args.out / name).open("xb") as output:
-            output.write(data)
+    created = []
+    try:
+        for name, data in [
+            ("Sub-Search.exe", exe),
+            ("WebView2Loader.dll", dll),
+            ("update.json", envelope),
+        ]:
+            path = args.out / name
+            with path.open("xb") as output:
+                created.append(path)
+                output.write(data)
+    except OSError:
+        # Remove only files this run created; never delete anything else.
+        for path in created:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        try:
+            args.out.rmdir()
+        except OSError:
+            pass
+        raise
 
 
 def main():

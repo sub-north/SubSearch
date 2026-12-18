@@ -14,6 +14,7 @@ pub struct Tab<T> {
     pub overlay: bool,
     pub popup_parent: Option<usize>,
     pub idle: Option<Instant>,
+    pub snoozed: bool,
 }
 impl<T> Tab<T> {
     pub fn restore_home(&mut self) {
@@ -230,6 +231,7 @@ impl<T> Deck<T> {
             overlay: false,
             popup_parent: None,
             idle: None,
+            snoozed: false,
         });
         self.select(self.items.len() - 1);
     }
@@ -287,6 +289,16 @@ impl<T> Deck<T> {
             .iter()
             .position(|t| t.id == id)
             .expect("moved tab is still present");
+    }
+    /// Indices the Snooze button may suspend: any tab other than the active
+    /// one that has a live web surface and is not mid-navigation.
+    pub fn snoozable(&self) -> Vec<usize> {
+        self.items
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| *i != self.active && !t.loading && t.web.is_some())
+            .map(|(i, _)| i)
+            .collect()
     }
 }
 #[cfg(test)]
@@ -347,6 +359,23 @@ mod tests {
         assert!(!d.items[0].eligible(1, now));
         d.select(0);
         assert!(d.current().idle.is_none());
+    }
+    #[test]
+    fn snooze_candidates_exclude_active_loading_and_webless_tabs() {
+        let mut d = Deck::<usize>::default();
+        assert!(d.snoozable().is_empty());
+        d.items[0].web = Some(1);
+        assert!(d.snoozable().is_empty(), "active tab stays awake");
+        d.add("https://example.org/", None);
+        d.current_mut().web = Some(2);
+        assert_eq!(d.snoozable(), vec![0]);
+        d.items[0].loading = true;
+        assert!(d.snoozable().is_empty(), "navigating tab stays awake");
+        d.items[0].loading = false;
+        d.add(HOME, None);
+        assert_eq!(d.snoozable(), vec![0, 1]);
+        d.items[2].web = Some(3);
+        assert_eq!(d.snoozable(), vec![0, 1]);
     }
 }
 

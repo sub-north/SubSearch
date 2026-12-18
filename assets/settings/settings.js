@@ -87,6 +87,7 @@ function selectPage(id) {
   picker.value = section.id;
   document.title = section.querySelector('h1').textContent + ' · Sub Search';
   $('main').scrollTop = 0;
+  if (section.id === 'webapps') prefillWebapp();
   renderList();
 }
 
@@ -413,10 +414,83 @@ function renderVault(vault) {
   }
 }
 
+const webappForm = $('#webappForm');
+const webappList = $('#webappList');
+let pendingWebapp = null;
+
+// Arriving from the browser menu carries the current page in state.current.
+function prefillWebapp() {
+  if (!state) return;
+  const {url = '', title = ''} = state.current || {};
+  let page = null;
+  try { page = new URL(url); } catch {}
+  const usable = page && ['http:', 'https:'].includes(page.protocol) &&
+    !/\.glass\.invalid\.*$/i.test(page.hostname) && !page.username && !page.password &&
+    page.href.length <= 4096;
+  const name = usable ? title.replace(/\s+/g, ' ').trim().slice(0, 64) : '';
+  $('#webappName').value = name;
+  $('#webappIcon').value = '';
+  $('#webappUrl').value = usable ? page.href : '';
+  clearWebappValidity();
+  pendingWebapp = null;
+}
+function clearWebappValidity() {
+  for (const input of [$('#webappName'), $('#webappIcon'), $('#webappUrl')]) input.setCustomValidity('');
+}
+
+function webappRow(app) {
+  const row = element('div', '', 'row');
+  const glyph = element('span', app.icon || '●');
+  glyph.setAttribute('aria-hidden', 'true');
+  const text = element('div');
+  text.append(element('strong', app.name), element('p', app.url));
+  const actions = element('div', '', 'actions');
+  const open = element('button', 'Launch');
+  open.title = 'Open in its own app window';
+  open.setAttribute('aria-label', 'Launch ' + app.name);
+  open.onclick = () => post('webappOpen', {id: app.id});
+  actions.append(open, removeButton(app.name, () => post('webappRemove', {id: app.id})));
+  row.append(glyph, text, actions);
+  return row;
+}
+
+function renderWebapps(apps) {
+  const list = Array.isArray(apps) ? apps : [];
+  webappList.replaceChildren(...(list.length ? list.map(webappRow) : [element('p', 'No web apps yet', 'empty')]));
+  if (pendingWebapp && list.some(app => app.name === pendingWebapp.name && app.url === pendingWebapp.url)) {
+    // Clear the form only when a new entry appeared and nothing was retyped.
+    if ($('#webappName').value === pendingWebapp.nameRaw && $('#webappUrl').value === pendingWebapp.urlRaw) {
+      $('#webappName').value = '';
+      $('#webappIcon').value = '';
+      $('#webappUrl').value = '';
+    }
+    pendingWebapp = null;
+  }
+}
+
+webappForm.onsubmit = e => {
+  e.preventDefault();
+  const nameInput = $('#webappName');
+  const iconInput = $('#webappIcon');
+  const urlInput = $('#webappUrl');
+  const rawName = nameInput.value;
+  const name = rawName.trim();
+  if (!name || name.length > 64 || /[\u0000-\u001f<>:"/\\|?*]/.test(name) || name.endsWith('.')) {
+    return invalid(nameInput, 'Enter a name of 1–64 characters without \\ / : * ? " < > | or a trailing dot.');
+  }
+  const url = address(urlInput, false);
+  if (!url) return;
+  const icon = iconInput.value.trim();
+  if ([...icon].length > 8) return invalid(iconInput, 'Use a short icon of 1–8 characters.');
+  pendingWebapp = {name, url: url.href, nameRaw: rawName, urlRaw: urlInput.value};
+  post('webappCreate', {name, icon, url: url.href});
+};
+
 if (port) {
   port.addEventListener('message', ({data}) => {
     if (data?.type !== 'state') return;
     state = data;
+    if (state.error) pendingWebapp = null;
     $('#loading').hidden = true;
     if (state.section === 'permissions') {
       const target = $('#rule input');
@@ -424,8 +498,12 @@ if (port) {
       target.setCustomValidity('');
     }
     renderVault(state.vault);
+    const openSubvault = $('[data-action=subvaultOpen]');
+    openSubvault.disabled = Boolean(state.subvaultError);
+    openSubvault.textContent = state.subvaultError || 'Open Sub Vault';
     renderUpdates(state.updates);
     renderSettings(state.settings);
+    renderWebapps(state.webapps);
     if (!section || state.section) selectPage(state.section || location.hash.slice(1));
     else renderList();
     showError(state.error);

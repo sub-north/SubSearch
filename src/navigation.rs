@@ -5,6 +5,248 @@ use url::Url;
 
 pub const HOME: &str = "https://start.glass.invalid/";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SuggestionKind {
+    TypedQuery,
+    Bookmark,
+    History,
+    Url,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Suggestion {
+    pub value: String,
+    pub label: String,
+    pub subtitle: String,
+    pub kind: SuggestionKind,
+    pub inline_suffix: Option<String>,
+    pub score: i64,
+}
+
+fn strip_scheme_and_www(raw: &str) -> &str {
+    let s = raw
+        .strip_prefix("https://")
+        .or_else(|| raw.strip_prefix("http://"))
+        .unwrap_or(raw);
+    s.strip_prefix("www.").unwrap_or(s)
+}
+
+fn suffix_for(query: &str, candidate: &str) -> Option<String> {
+    let q_lower = query.to_lowercase();
+    let c_lower = candidate.to_lowercase();
+    if c_lower.starts_with(&q_lower) && candidate.len() > query.len() {
+        let mut chars = candidate.chars();
+        for _ in query.chars() {
+            chars.next();
+        }
+        let rest = chars.as_str();
+        if !rest.is_empty() {
+            return Some(rest.to_owned());
+        }
+    }
+    None
+}
+
+fn dedupe_key(raw: &str) -> String {
+    raw.trim()
+        .to_lowercase()
+        .trim_end_matches('/')
+        .to_owned()
+}
+
+pub fn looks_like_url(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() || s.contains(char::is_whitespace) {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        return true;
+    }
+    let authority = s.split(['/', '?', '#']).next().unwrap_or("");
+    authority.eq_ignore_ascii_case("localhost")
+        || lower.starts_with("localhost:")
+        || authority.contains('.')
+        || authority.starts_with('[')
+}
+
+/// Deterministic, local-first suggestion engine combining typed queries,
+/// bookmarks, and browsing history with recency and frequency ranking.
+pub fn suggest(
+    prefix: &str,
+    typed: &[crate::store::TypedEntry],
+    bookmarks: &[crate::store::Entry],
+    history: &[crate::store::Entry],
+    visit_counts: &std::collections::BTreeMap<String, u32>,
+    limit: usize,
+) -> Vec<Suggestion> {
+    let q = prefix.trim();
+    if q.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let q_lower = q.to_lowercase();
+    let mut best: std::collections::HashMap<String, Suggestion> = std::collections::HashMap::new();
+
+    let mut push = |item: Suggestion| {
+        let key = dedupe_key(&item.value);
+        match best.get(&key) {
+            Some(existing) if existing.score >= item.score => {}
+            _ => {
+                best.insert(key, item);
+            }
+        }
+    };
+
+    // 1. Typed queries & previously typed URLs
+    let typed_len = typed.len() as i64;
+    for (idx, entry) in typed.iter().enumerate() {
+        let text = entry.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let t_lower = text.to_lowercase();
+        let match_bonus = if t_lower == q_lower {
+            1000
+        } else if t_lower.starts_with(&q_lower) {
+            650
+        } else if t_lower.contains(&q_lower) {
+            260
+        } else {
+            continue;
+        };
+        let recency = (typed_len - idx as i64).clamp(0, 200);
+        let freq = (entry.count as i64).min(50) * 40;
+        let inline_suffix = suffix_for(q, text);
+        let kind = if entry.is_url || looks_like_url(text) {
+            SuggestionKind::Url
+        } else {
+            SuggestionKind::TypedQuery
+        };
+        let subtitle = match kind {
+            SuggestionKind::Url => "Typed URL",
+            _ => "Typed search",
+        }
+        .to_owned();
+        push(Suggestion {
+            value: text.to_owned(),
+            label: text.to_owned(),
+            subtitle,
+            kind,
+            inline_suffix,
+            score: match_bonus + recency + freq + 120,
+        });
+    }
+
+    // 2. Bookmarks
+    let bm_len = bookmarks.len() as i64;
+    for (idx, entry) in bookmarks.iter().enumerate() {
+        let clean_url = strip_scheme_and_www(&entry.url);
+        let host = web_url(&entry.url)
+            .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_owned()))
+            .unwrap_or_default();
+        let url_lower = clean_url.to_lowercase();
+        let host_lower = host.to_lowercase();
+        let title_lower = entry.title.to_lowercase();
+
+        let match_bonus = if host_lower == q_lower || url_lower == q_lower {
+            950
+        } else if host_lower.starts_with(&q_lower) || url_lower.starts_with(&q_lower) {
+            620
+        } else if title_lower.starts_with(&q_lower) {
+            540
+        } else if host_lower.contains(&q_lower)
+            || url_lower.contains(&q_lower)
+            || title_lower.contains(&q_lower)
+        {
+            240
+        } else {
+            continue;
+        };
+
+        let inline_suffix = if q_lower.starts_with("http://") || q_lower.starts_with("https://") {
+            suffix_for(q, &entry.url)
+        } else {
+            suffix_for(q, &host).or_else(|| suffix_for(q, clean_url))
+        };
+        let recency = (bm_len - idx as i64).clamp(0, 100);
+        let label = if entry.title.is_empty() {
+            clean_url.trim_end_matches('/').to_owned()
+        } else {
+            entry.title.clone()
+        };
+        push(Suggestion {
+            value: entry.url.clone(),
+            label,
+            subtitle: if host.is_empty() {
+                "Bookmark".to_owned()
+            } else {
+                format!("{host} · Bookmark")
+            },
+            kind: SuggestionKind::Bookmark,
+            inline_suffix,
+            score: match_bonus + recency + 350,
+        });
+    }
+
+    // 3. Visited URLs (History)
+    let hist_len = history.len() as i64;
+    for (idx, entry) in history.iter().enumerate() {
+        let clean_url = strip_scheme_and_www(&entry.url);
+        let host = web_url(&entry.url)
+            .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_owned()))
+            .unwrap_or_default();
+        let url_lower = clean_url.to_lowercase();
+        let host_lower = host.to_lowercase();
+        let title_lower = entry.title.to_lowercase();
+
+        let match_bonus = if host_lower == q_lower || url_lower == q_lower {
+            900
+        } else if host_lower.starts_with(&q_lower) || url_lower.starts_with(&q_lower) {
+            580
+        } else if title_lower.starts_with(&q_lower) {
+            480
+        } else if host_lower.contains(&q_lower)
+            || url_lower.contains(&q_lower)
+            || title_lower.contains(&q_lower)
+        {
+            200
+        } else {
+            continue;
+        };
+
+        let inline_suffix = if q_lower.starts_with("http://") || q_lower.starts_with("https://") {
+            suffix_for(q, &entry.url)
+        } else {
+            suffix_for(q, &host).or_else(|| suffix_for(q, clean_url))
+        };
+        let visits = visit_counts.get(&entry.url).copied().unwrap_or(1) as i64;
+        let freq = visits.min(50) * 35;
+        let recency = (hist_len - idx as i64).clamp(0, 200);
+        let label = if entry.title.is_empty() {
+            clean_url.trim_end_matches('/').to_owned()
+        } else {
+            entry.title.clone()
+        };
+        push(Suggestion {
+            value: entry.url.clone(),
+            label,
+            subtitle: if host.is_empty() {
+                "History".to_owned()
+            } else {
+                format!("{host} · History")
+            },
+            kind: SuggestionKind::History,
+            inline_suffix,
+            score: match_bonus + recency + freq + 200,
+        });
+    }
+
+    let mut out: Vec<Suggestion> = best.into_values().collect();
+    out.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.label.cmp(&b.label)));
+    out.truncate(limit);
+    out
+}
+
 /// Only HTTP(S) can be launched by the omnibox or a popup. Never turn a
 /// rejected URI, filesystem path or embedded credential into a search.
 pub fn web_url(raw: &str) -> Option<Url> {
@@ -90,6 +332,7 @@ pub fn home_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
 
 const FILTERS: &str = include_str!("../assets/filters.txt");
 
+#[cfg(test)]
 pub fn resource_patterns() -> Vec<String> {
     let mut list = vec![format!("{HOME}*")];
     for rule in FILTERS.lines().filter_map(|r| r.strip_prefix("||")) {
@@ -344,5 +587,89 @@ mod tests {
             "script",
             "GET"
         ));
+    }
+
+    #[test]
+    fn suggest_handles_empty_whitespace_and_zero_limit() {
+        let store = Store::default();
+        store.record_typed("rust programming");
+        assert!(store.suggestions("", 5).is_empty());
+        assert!(store.suggestions("   \t  ", 5).is_empty());
+        assert!(store.suggestions("rust", 0).is_empty());
+    }
+
+    #[test]
+    fn suggest_ranks_prefix_recency_and_frequency() {
+        let store = Store::default();
+        store.record_typed("rust async");
+        store.record_typed("rust book");
+        store.record_typed("rust book");
+        store.record_typed("rust book");
+        store.record_typed("learn rust");
+        let results = store.suggestions("rust", 5);
+        assert_eq!(results.len(), 3);
+        // Most frequent + prefix match beats less frequent and non-prefix match.
+        assert_eq!(results[0].value, "rust book");
+        assert_eq!(results[0].inline_suffix.as_deref(), Some(" book"));
+        assert_eq!(results[1].value, "rust async");
+        assert_eq!(results[2].value, "learn rust");
+        assert!(results[2].inline_suffix.is_none());
+    }
+
+    #[test]
+    fn suggest_dedupes_bookmarks_and_history_and_classifies_url_vs_query() {
+        let store = Store::default();
+        store.visit("https://github.com/rust-lang/rust", "Rust GitHub");
+        store
+            .toggle_bookmark("https://github.com/rust-lang/rust", "Rust Repo")
+            .unwrap();
+        store.record_typed("github.com");
+        store.record_typed("github actions guide");
+        let results = store.suggestions("github", 10);
+        // Bookmark and history for same URL should be deduped into one entry.
+        let repo_count = results
+            .iter()
+            .filter(|s| s.value == "https://github.com/rust-lang/rust")
+            .count();
+        assert_eq!(repo_count, 1);
+        let repo = results
+            .iter()
+            .find(|s| s.value == "https://github.com/rust-lang/rust")
+            .unwrap();
+        assert_eq!(repo.kind, SuggestionKind::Bookmark);
+        assert_eq!(
+            results
+                .iter()
+                .find(|s| s.value == "github.com")
+                .unwrap()
+                .kind,
+            SuggestionKind::Url
+        );
+        assert_eq!(
+            results
+                .iter()
+                .find(|s| s.value == "github actions guide")
+                .unwrap()
+                .kind,
+            SuggestionKind::TypedQuery
+        );
+        assert!(store.inline_completion("github").is_some());
+    }
+
+    #[test]
+    fn suggest_remove_and_clear_typed_respects_record_history() {
+        let store = Store::default();
+        store.record_typed("weather today");
+        store.record_typed("weather tomorrow");
+        assert_eq!(store.suggestions("weather", 5).len(), 2);
+        store.remove_typed("weather today");
+        assert_eq!(store.suggestions("weather", 5).len(), 1);
+        store.clear_typed();
+        assert!(store.suggestions("weather", 5).is_empty());
+        store
+            .action(&serde_json::json!({"action":"set","key":"record_history","value":false}))
+            .unwrap();
+        store.record_typed("private query");
+        assert!(store.suggestions("private", 5).is_empty());
     }
 }

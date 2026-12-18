@@ -178,12 +178,20 @@ impl Installation {
             return Ok(None);
         }
         let target = self.slot(m.build);
+        if m.build == l.previous {
+            return Err(Phase::Rejected);
+        }
         if directory(&target).map_err(|_| Phase::Paused)? {
-            return self
-                .checked(m.build)
-                .filter(|x| x.manifest == m)
-                .map(|_| Some(m))
-                .ok_or(Phase::Rejected);
+            match self.checked(m.build) {
+                Some(app) if app.manifest == m => return Ok(Some(m)),
+                Some(_) => return Err(Phase::Rejected),
+                None => {
+                    // A leftover folder for a build that is not active or
+                    // previous is damaged or incomplete. Discard only its
+                    // recognized files so it can be downloaded again.
+                    self.discard(&target).map_err(|_| Phase::Paused)?;
+                }
+            }
         }
         downloading();
         let base = format!("{RELEASES}/download/build-{}", m.build);
@@ -197,6 +205,20 @@ impl Installation {
         self.stage(&target, &raw, &exe, &dll)
             .map_err(|_| Phase::Paused)?;
         Ok(Some(m))
+    }
+
+    fn discard(&self, slot: &Path) -> io::Result<()> {
+        if !directory(slot)? {
+            return Ok(());
+        }
+        for part in [EXE, DLL, NOTE] {
+            match fs::remove_file(slot.join(part)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        fs::remove_dir(slot)
     }
 
     fn stage(&self, target: &Path, raw: &[u8], exe: &[u8], dll: &[u8]) -> io::Result<()> {

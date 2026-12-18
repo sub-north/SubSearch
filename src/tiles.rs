@@ -23,8 +23,8 @@ fn ink([r, g, b, a]: Rgba) -> Paint<'static> {
     paint
 }
 
-fn rounded([x, y, w, h]: [f32; 4], radius: f32) -> Path {
-    let r = radius.min(w * 0.5).min(h * 0.5);
+fn rounded([x, y, w, h]: [f32; 4], _radius: f32) -> Path {
+    let r = 0.;
     let k = r * 0.447715;
     let (right, bottom) = (x + w, y + h);
     let mut p = PathBuilder::new();
@@ -713,7 +713,11 @@ mod tests {
                 group(140 * s, 22 * s, "News", true, false, f),
                 bubble(230 * s, 54 * s, &"世界".repeat(512), "example.com", f),
             ] {
-                assert_eq!(pixel(&p, 0, 0), [0; 4]);
+                // Square corners: the surface runs edge to edge, and the
+                // corner pixels match their row instead of rounding artifacts.
+                assert_eq!(pixel(&p, 0, 0), pixel(&p, 5, 0));
+                assert_eq!(pixel(&p, 0, p.height() as usize - 1), pixel(&p, 5, p.height() as usize - 1));
+                assert!(pixel(&p, 0, 0)[3] > 0);
                 assert!(
                     p.data()
                         .as_chunks::<4>()

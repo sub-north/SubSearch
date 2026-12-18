@@ -177,49 +177,114 @@ pub fn paint_background(dc: HDC, rect: RECT, mode: Backdrop) {
 
 /// The GDI text functions discard alpha. Draw a monochrome coverage mask
 /// separately, then composite it into the same premultiplied bitmap as the icons.
+/// Reuses a thread-local memory DC and grow-only DIB section to avoid kernel
+/// GDI object churn on every label draw.
 pub fn label_mask(font: HFONT, w: i32, h: i32, label: &str) -> Vec<u8> {
-    let mut text: Vec<u16> = label.encode_utf16().chain([0]).collect();
-    let mut ptr = null_mut();
-    let mut coverage = Vec::new();
-    // SAFETY: private memory DC. Restore its previous objects before freeing
-    // the top-down 32-bit DIB. Flush GDI before reading the mapped pixels.
-    unsafe {
-        let dc = CreateCompatibleDC(null_mut());
-        if dc.is_null() {
-            return coverage;
+    use std::cell::RefCell;
+    struct Scratch {
+        dc: HDC,
+        dib: HBITMAP,
+        old_dib: HGDIOBJ,
+        ptr: *mut std::ffi::c_void,
+        w: i32,
+        h: i32,
+        text: Vec<u16>,
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.dc.is_null() {
+                    if !self.old_dib.is_null() {
+                        SelectObject(self.dc, self.old_dib);
+                    }
+                    if !self.dib.is_null() {
+                        DeleteObject(self.dib);
+                    }
+                    DeleteDC(self.dc);
+                }
+            }
         }
-        let dib = CreateDIBSection(dc, &bitmap(w, h), DIB_RGB_COLORS, &mut ptr, null_mut(), 0);
-        if !dib.is_null() && !ptr.is_null() {
-            let old = SelectObject(dc, dib);
-            let old_font = SelectObject(dc, font);
+    }
+    thread_local! {
+        static SCRATCH: RefCell<Scratch> = const {
+            RefCell::new(Scratch {
+                dc: null_mut(),
+                dib: null_mut(),
+                old_dib: null_mut(),
+                ptr: null_mut(),
+                w: 0,
+                h: 0,
+                text: Vec::new(),
+            })
+        };
+    }
+    if w <= 0 || h <= 0 {
+        return Vec::new();
+    }
+    SCRATCH.with(|cell| {
+        let mut s = cell.borrow_mut();
+        s.text.clear();
+        s.text.extend(label.encode_utf16());
+        s.text.push(0);
+        unsafe {
+            if s.dc.is_null() {
+                s.dc = CreateCompatibleDC(null_mut());
+                if s.dc.is_null() {
+                    return Vec::new();
+                }
+                SetBkMode(s.dc, TRANSPARENT as i32);
+                SetTextColor(s.dc, 0xffffff);
+            }
+            if s.dib.is_null() || w > s.w || h > s.h {
+                let nw = w.max(s.w).max(128);
+                let nh = h.max(s.h).max(32);
+                let mut ptr = null_mut();
+                let dib = CreateDIBSection(s.dc, &bitmap(nw, nh), DIB_RGB_COLORS, &mut ptr, null_mut(), 0);
+                if dib.is_null() || ptr.is_null() {
+                    if !dib.is_null() {
+                        DeleteObject(dib);
+                    }
+                    return Vec::new();
+                }
+                let prev = SelectObject(s.dc, dib);
+                if !s.dib.is_null() {
+                    DeleteObject(s.dib);
+                } else {
+                    s.old_dib = prev;
+                }
+                s.dib = dib;
+                s.ptr = ptr;
+                s.w = nw;
+                s.h = nh;
+            }
+            let old_font = SelectObject(s.dc, font);
             let mut r = RECT {
                 left: 0,
                 top: 0,
                 right: w,
                 bottom: h,
             };
-            FillRect(dc, &r, GetStockObject(BLACK_BRUSH));
-            SetBkMode(dc, TRANSPARENT as i32);
-            SetTextColor(dc, 0xffffff);
+            FillRect(s.dc, &r, GetStockObject(BLACK_BRUSH));
             DrawTextW(
-                dc,
-                text.as_mut_ptr(),
+                s.dc,
+                s.text.as_mut_ptr(),
                 -1,
                 &mut r,
                 DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
             GdiFlush();
-            let pixels = std::slice::from_raw_parts(ptr.cast::<[u8; 4]>(), w as usize * h as usize);
-            coverage = pixels.iter().map(|p| p[1]).collect();
-            SelectObject(dc, old_font);
-            SelectObject(dc, old);
+            let stride = s.w as usize;
+            let row = w as usize;
+            let mut coverage = Vec::with_capacity(row * h as usize);
+            let pixels = std::slice::from_raw_parts(s.ptr.cast::<[u8; 4]>(), stride * h as usize);
+            for y in 0..h as usize {
+                let start = y * stride;
+                coverage.extend(pixels[start..start + row].iter().map(|p| p[1]));
+            }
+            SelectObject(s.dc, old_font);
+            coverage
         }
-        if !dib.is_null() {
-            DeleteObject(dib);
-        }
-        DeleteDC(dc);
-    }
-    coverage
+    })
 }
 
 #[test]

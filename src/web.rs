@@ -71,6 +71,15 @@ pub struct Browser {
     suspension: Rc<Cell<bool>>,
     muted_for_home: Rc<Cell<bool>>,
     emblem: Rc<Emblem>,
+    #[cfg(feature = "autofill-candidate")]
+    #[allow(clippy::type_complexity)]
+    autofill_result: std::sync::Arc<
+        std::sync::Mutex<Option<(u64, String, crate::autofill::Login, std::time::Instant)>>,
+    >,
+    #[cfg(feature = "autofill-candidate")]
+    autofill_last: Rc<Cell<u64>>,
+    #[cfg(feature = "autofill-candidate")]
+    autofill_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn take_string(get: impl FnOnce(*mut PWSTR) -> WinResult<()>) -> WinResult<String> {
@@ -86,13 +95,21 @@ pub fn environment(
     ready: impl FnOnce(Option<ICoreWebView2Environment>) + 'static,
 ) -> WinResult<()> {
     let path = HSTRING::from(dir.as_os_str());
+    let options: ICoreWebView2EnvironmentOptions = CoreWebView2EnvironmentOptions::default().into();
+    let args = HSTRING::from(
+        "--enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist --enable-features=BackForwardCache,CanvasOopRasterization --disable-background-networking --disable-component-update --disable-default-apps --disable-domain-reliability --disable-client-side-phishing-detection --disable-features=OptimizationHints,MediaRouter,InterestFeedContentSuggestions --no-first-run --no-default-browser-check",
+    );
+    // SAFETY: options is created on this STA before environment creation.
+    let _ = unsafe { options.SetAdditionalBrowserArguments(&args) };
     let handler =
         CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |status, env| {
             ready(status.ok().and(env));
             Ok(())
         }));
-    // SAFETY: WebView2 copies the string and retains the callback until done.
-    unsafe { CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &path, None, &handler) }
+    // SAFETY: WebView2 copies the strings and retains the callback until done.
+    unsafe {
+        CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &path, &options, &handler)
+    }
 }
 
 pub fn controller(
@@ -142,6 +159,12 @@ impl Browser {
             suspension: Rc::default(),
             muted_for_home: Rc::default(),
             emblem: Rc::new(Emblem::new(hwnd.0)),
+            #[cfg(feature = "autofill-candidate")]
+            autofill_result: Default::default(),
+            #[cfg(feature = "autofill-candidate")]
+            autofill_last: Default::default(),
+            #[cfg(feature = "autofill-candidate")]
+            autofill_busy: Default::default(),
         };
         if let Err(err) = browser.configure(hwnd, env.clone(), shield, store, id) {
             // SAFETY: this controller was just created on the UI apartment.
@@ -277,6 +300,8 @@ impl Browser {
                 })),
                 &mut token,
             )?;
+            let popup_shield = shield.clone();
+            let popup_origin = origin.clone();
             v.add_NewWindowRequested(
                 &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
                     if let Some(a) = args {
@@ -287,13 +312,23 @@ impl Browser {
                         let mut initiated = BOOL::default();
                         a.IsUserInitiated(&mut initiated)?;
                         let url = take_string(|p| a.Uri(p))?;
-                        if initiated.as_bool() && popup_allowed(&url) {
-                            let separate = a.WindowFeatures().is_ok_and(|features| {
-                                let (mut size, mut position) = (BOOL::default(), BOOL::default());
-                                let _ = features.HasSize(&mut size);
-                                let _ = features.HasPosition(&mut position);
-                                size.as_bool() || position.as_bool()
+                        let separate = a.WindowFeatures().is_ok_and(|features| {
+                            let (mut size, mut position) = (BOOL::default(), BOOL::default());
+                            let _ = features.HasSize(&mut size);
+                            let _ = features.HasPosition(&mut position);
+                            size.as_bool() || position.as_bool()
+                        });
+                        // Block scripted popunder/ad windows (separate resized windows)
+                        // while allowing normal user-clicked target="_blank" tab links
+                        // (t.co, email click trackers, shorteners, Reddit, OAuth, etc.).
+                        let blocked_ad = separate
+                            && popup_origin.borrow().as_ref().is_some_and(|page| {
+                                popup_shield.enabled(page)
+                                    && (url == "about:blank"
+                                        || popup_shield.blocks(page, &url, "document", "GET")
+                                        || popup_looks_like_ad(page, &url))
                             });
+                        if initiated.as_bool() && !blocked_ad && popup_allowed(&url) {
                             let guard = a.GetDeferral()?;
                             frame::popup(
                                 hwnd.0,
@@ -319,6 +354,32 @@ impl Browser {
                     })),
                     &mut token,
                 )?;
+                if let Ok(v4) = v.cast::<ICoreWebView2_4>() {
+                    v4.add_DownloadStarting(
+                        &DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                            if let Some(a) = args {
+                                let dest = take_string(|p| a.ResultFilePath(p)).unwrap_or_default();
+                                let uri = a
+                                    .DownloadOperation()
+                                    .ok()
+                                    .and_then(|op| take_string(|p| op.Uri(p)).ok())
+                                    .unwrap_or_default();
+                                let file_name = Path::new(&dest)
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .filter(|n| !n.is_empty())
+                                    .unwrap_or(&dest);
+                                let allow = confirm_download(hwnd.0, file_name, &uri);
+                                if !allow {
+                                    let _ = a.SetCancel(true);
+                                    let _ = a.SetHandled(true);
+                                }
+                            }
+                            Ok(())
+                        })),
+                        &mut token,
+                    )?;
+                }
             }
             v.add_PermissionRequested(
                 &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
@@ -397,11 +458,9 @@ impl Browser {
             // document requests have an unambiguous per-tab blocking policy.
             let sources = COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT;
             let patterns = if panel {
-                vec!["*".into()]
+                vec![format!("{PANEL}*")]
             } else {
-                let mut patterns = crate::navigation::resource_patterns();
-                patterns.push(format!("{PANEL}*"));
-                patterns
+                vec![format!("{HOME}*"), format!("{PANEL}*"), "*://*/*".into()]
             };
             for pattern in patterns {
                 let pattern = HSTRING::from(pattern);
@@ -421,8 +480,12 @@ impl Browser {
             v.add_WebResourceRequested(
                 &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
-                        let page = if panel { None } else { origin.borrow().clone() };
-                        handle_request(&args, &env, &shield, page.as_ref(), panel)?;
+                        if panel {
+                            handle_request(&args, &env, &shield, None, true)?;
+                        } else {
+                            let page = origin.borrow();
+                            handle_request(&args, &env, &shield, page.as_ref(), false)?;
+                        }
                     }
                     Ok(())
                 })),
@@ -441,6 +504,21 @@ impl Browser {
             }
             // The compositor sees only opaque pages. Home is painted entirely
             // by the native frame. The hidden controller still owns history.
+            #[cfg(all(test, feature = "autofill-candidate"))]
+            if let Some(directory) = std::env::var_os("SUBVAULT_AUTOFILL_TEST_SITE") {
+                let view3 = v.cast::<ICoreWebView2_3>()?;
+                let path = HSTRING::from(directory.as_os_str());
+                view3.SetVirtualHostNameToFolderMapping(
+                    w!("login.subvault-test.invalid"),
+                    &path,
+                    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS,
+                )?;
+                view3.SetVirtualHostNameToFolderMapping(
+                    w!("other.subvault-test.invalid"),
+                    &path,
+                    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS,
+                )?;
+            }
             self.controller.SetIsVisible(false)?;
         }
         Ok(())
@@ -517,18 +595,37 @@ impl Browser {
                 return;
             }
             let pending = self.suspension.clone();
+            let view_ref = self.view.clone();
             pending.set(true);
             let done = TrySuspendCompletedHandler::create(Box::new(move |result, accepted| {
-                // A refusal may still have an S_OK HRESULT. Let the timer retry.
+                // A refusal may still have an S_OK HRESULT. Restore normal memory target.
                 if result.is_err() || !accepted {
                     pending.set(false);
+                    if let Ok(mem) = view_ref.cast::<ICoreWebView2_19>() {
+                        let _ = mem.SetMemoryUsageTargetLevel(
+                            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+                        );
+                    }
                 }
                 Ok(())
             }));
+            if let Ok(mem) = self.view.cast::<ICoreWebView2_19>() {
+                let _ = mem.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+            }
             if api.TrySuspend(&done).is_err() {
                 self.suspension.set(false);
+                if let Ok(mem) = self.view.cast::<ICoreWebView2_19>() {
+                    let _ = mem
+                        .SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+                }
             }
         }
+    }
+
+    /// True while a suspension was requested and WebView2 accepted it. A
+    /// refusal clears the flag asynchronously; the sleep timer retries later.
+    pub fn suspended(&self) -> bool {
+        self.suspension.get()
     }
 
     pub fn resume(&self) {
@@ -539,6 +636,100 @@ impl Browser {
             unsafe {
                 let _ = api.Resume();
             }
+        }
+        if let Ok(api) = self.view.cast::<ICoreWebView2_19>() {
+            unsafe {
+                let _ = api.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+            }
+        }
+    }
+
+    #[cfg(feature = "autofill-candidate")]
+    pub fn start_autofill(&self, hwnd: HWND, id: usize) {
+        if self.panel || !crate::autofill::maybe_paired() {
+            return;
+        }
+        let Ok(raw) = self.location() else { return };
+        let Ok(url) = Url::parse(&raw) else { return };
+        if url.scheme() != "https"
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url
+                .host_str()
+                .is_none_or(|h| h.ends_with('.') || h.ends_with(".glass.invalid"))
+        {
+            return;
+        }
+        let origin = url.origin().ascii_serialization();
+        let nav = self.completed.latest.get();
+        if nav == 0 || self.autofill_last.replace(nav) == nav {
+            return;
+        }
+        let slot = self.autofill_result.clone();
+        let done = self.completed.clone();
+        let handle = hwnd.0 as usize;
+        let busy = self.autofill_busy.clone();
+        let js = HSTRING::from(format!(
+            "{}({},null)",
+            include_str!("../assets/autofill.js"),
+            serde_json::to_string(&origin).unwrap_or_default()
+        ));
+        let callback = ExecuteScriptCompletedHandler::create(Box::new(move |status, data| {
+            if status.is_err()
+                || data != "true"
+                || done.latest.get() != nav
+                || busy.swap(true, std::sync::atomic::Ordering::AcqRel)
+            {
+                return Ok(());
+            }
+            let (origin, slot, busy) = (origin.clone(), slot.clone(), busy.clone());
+            std::thread::spawn(move || {
+                if let Some(login) = crate::autofill::query(&origin)
+                    && let Ok(mut result) = slot.lock()
+                {
+                    *result = Some((nav, origin, login, std::time::Instant::now()));
+                    frame::event(handle as *mut std::ffi::c_void, id, frame::AUTOFILL_READY);
+                }
+                busy.store(false, std::sync::atomic::Ordering::Release);
+            });
+            Ok(())
+        }));
+        unsafe {
+            let _ = self.view.ExecuteScript(&js, &callback);
+        }
+    }
+
+    #[cfg(feature = "autofill-candidate")]
+    pub fn finish_autofill(&self, active: bool) {
+        let Some((nav, origin, login, at)) =
+            self.autofill_result.lock().ok().and_then(|mut t| t.take())
+        else {
+            return;
+        };
+        if !active
+            || self.panel
+            || self.completed.latest.get() != nav
+            || at.elapsed() > std::time::Duration::from_millis(500)
+        {
+            return;
+        }
+        let Ok(raw) = self.location() else { return };
+        let Ok(url) = Url::parse(&raw) else { return };
+        if url.origin().ascii_serialization() != origin
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return;
+        }
+        let args = serde_json::json!({"username":login.username,"password":login.password});
+        let payload = HSTRING::from(format!(
+            "{}({},{})",
+            include_str!("../assets/autofill.js"),
+            serde_json::to_string(&origin).unwrap_or_default(),
+            args
+        ));
+        unsafe {
+            let _ = self.view.ExecuteScript(&payload, None);
         }
     }
 
@@ -787,6 +978,9 @@ fn handle_request(
             return args.SetResponse(&response);
         }
         let Some(page) = page else { return Ok(()) };
+        if !shield.enabled(page) {
+            return Ok(());
+        }
         let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
         args.ResourceContext(&mut context)?;
         let kind = match context {
@@ -812,6 +1006,87 @@ fn handle_request(
         }
         Ok(())
     }
+}
+
+fn popup_looks_like_ad(page: &Url, target: &str) -> bool {
+    if target == "about:blank" {
+        return false;
+    }
+    let Ok(dest) = Url::parse(target) else {
+        return false;
+    };
+    if dest.host_str() == page.host_str() {
+        return false;
+    }
+    let lower = target.to_ascii_lowercase();
+    [
+        "popunder",
+        "pop-under",
+        "clickunder",
+        "zoneid=",
+        "subid=",
+        "aff_id=",
+        "clickid=",
+        "/pop/",
+        "/redirect.php",
+        "/go.php",
+        "/track.php",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn download_is_risky(file_name: &str) -> bool {
+    let lower = file_name.trim().to_ascii_lowercase();
+    [
+        ".exe", ".msi", ".msix", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".jse", ".scr", ".com",
+        ".pif", ".hta", ".reg", ".rar", ".zip", ".7z", ".iso", ".img", ".dll",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+}
+
+fn download_prompt_text(file_name: &str, uri: &str) -> String {
+    let source = Url::parse(uri)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_else(|| {
+            if uri.trim().is_empty() {
+                "unknown source".into()
+            } else {
+                uri.chars().take(120).collect()
+            }
+        });
+    let safe_name = if file_name.trim().is_empty() {
+        "unnamed file"
+    } else {
+        file_name
+    };
+    let warning = if download_is_risky(safe_name) {
+        "\n\nWarning: This file type can run code or unpack programs on your PC."
+    } else {
+        ""
+    };
+    format!(
+        "A site wants to download:\n\nFile: {safe_name}\nFrom: {source}{warning}\n\nAllow this download? Choosing No cancels it before anything is saved."
+    )
+}
+
+fn confirm_download(hwnd: *mut std::ffi::c_void, file_name: &str, uri: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_TOPMOST, MB_YESNO, MessageBoxW,
+    };
+    let text: Vec<u16> = download_prompt_text(file_name, uri)
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let title: Vec<u16> = "Sub Search — Confirm download"
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let flags = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST;
+    // SAFETY: NUL-terminated UTF-16 strings outlive the modal call on the UI thread.
+    unsafe { MessageBoxW(hwnd, text.as_ptr(), title.as_ptr(), flags) == IDYES }
 }
 
 #[cfg(test)]
@@ -955,5 +1230,25 @@ mod tests {
                 COREWEBVIEW2_PERMISSION_STATE_DENY
             );
         }
+    }
+
+    #[test]
+    fn download_prompt_flags_risky_extensions_and_extracts_host() {
+        assert!(download_is_risky("OperaSetup.exe"));
+        assert!(download_is_risky("archive.part15.RAR"));
+        assert!(!download_is_risky("notes.txt"));
+        let msg = download_prompt_text("OperaSetup.exe", "https://werefilledwit.org/Tk/setup.exe");
+        assert!(msg.contains("OperaSetup.exe"));
+        assert!(msg.contains("werefilledwit.org"));
+        assert!(msg.contains("Warning:"));
+    }
+
+    #[test]
+    fn popup_ad_heuristic_blocks_cross_origin_redirects_only() {
+        let page = Url::parse("https://example.com/").unwrap();
+        assert!(popup_looks_like_ad(&page, "https://ad.net/go.php?zoneid=99"));
+        assert!(popup_looks_like_ad(&page, "https://tracker.io/?clickid=abc"));
+        assert!(!popup_looks_like_ad(&page, "https://accounts.google.com/o/oauth2/auth"));
+        assert!(!popup_looks_like_ad(&page, "https://example.com/go.php?zoneid=1"));
     }
 }

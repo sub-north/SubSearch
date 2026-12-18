@@ -1,5 +1,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+#[cfg(all(windows, feature = "autofill-candidate"))]
+mod autofill;
 #[cfg(any(windows, test))]
 mod appearance;
 #[cfg(any(windows, test))]
@@ -34,9 +36,26 @@ mod updates;
 mod vault;
 #[cfg(windows)]
 mod web;
+#[cfg(any(windows, test))]
+mod webapps;
 
 #[cfg(windows)]
 fn main() {
+    // A candidate build only opens its own window with an explicit flag and
+    // uses a disposable profile; it never touches the release profile or
+    // update feeds.
+    #[cfg(all(feature = "autofill-candidate", not(feature = "autofill-live")))]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|x| x == "--candidate")
+    {
+        frame::run();
+        return;
+    }
+    #[cfg(all(feature = "autofill-candidate", not(feature = "autofill-live")))]
+    if !cfg!(test) {
+        return;
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|a| a == "--bitwarden-check")
@@ -44,8 +63,13 @@ fn main() {
         std::process::exit(vault::check_process(vault::Provider::Bitwarden));
     }
     if !updates::redirect() {
-        taskbar::identify_process();
-        frame::run();
+        match webapps::parse_launch(std::env::args_os().skip(1)) {
+            Some(app) => webapps::run(app),
+            None => {
+                taskbar::identify_process();
+                frame::run();
+            }
+        }
     }
 }
 
