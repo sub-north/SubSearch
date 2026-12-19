@@ -36,7 +36,7 @@ fn stage(i: &Installation, n: u32) -> Manifest {
         .unwrap();
     assert_eq!(
         urls[0],
-        "https://github.com/sub-north/sub-search-releases/releases/latest/download/update.json"
+        "https://github.com/sub-north/SubSearch/releases/latest/download/update.json"
     );
     if urls.len() > 1 {
         assert_eq!(

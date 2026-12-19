@@ -19,7 +19,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const RELEASES: &str = "https://github.com/sub-north/sub-search-releases/releases";
+const RELEASES: &str = "https://github.com/sub-north/SubSearch/releases";
 const BUILD: u32 = 9003;
 const UPDATES: &str = "Sub Search Updates";
 const EXE: &str = "Sub Search.exe";

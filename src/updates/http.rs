@@ -11,8 +11,8 @@ use windows_sys::{
 };
 
 const LATEST: &str =
-    "https://github.com/sub-north/sub-search-releases/releases/latest/download/update.json";
-const TAG: &str = "https://github.com/sub-north/sub-search-releases/releases/download/build-";
+    "https://github.com/sub-north/SubSearch/releases/latest/download/update.json";
+const TAG: &str = "https://github.com/sub-north/SubSearch/releases/download/build-";
 
 fn build_asset(url: &str) -> Option<&str> {
     let (number, name) = url.strip_prefix(TAG)?.split_once('/')?;
@@ -249,9 +249,9 @@ mod tests {
     use super::*;
 
     const MANIFEST: &str =
-        "https://github.com/sub-north/sub-search-releases/releases/latest/download/update.json";
+        "https://github.com/sub-north/SubSearch/releases/latest/download/update.json";
     const BUILD: &str =
-        "https://github.com/sub-north/sub-search-releases/releases/download/build-91/";
+        "https://github.com/sub-north/SubSearch/releases/download/build-91/";
 
     #[test]
     fn only_fixed_release_assets_can_start_requests() {
@@ -283,7 +283,7 @@ mod tests {
             "https://release-assets.githubusercontent.com.example.com/path",
             "https://user@release-assets.githubusercontent.com/path",
             "https://objects.githubusercontent.com:8443/path",
-            "/sub-north/sub-search-releases/releases/download/build-2/Sub-Search.exe",
+            "/sub-north/SubSearch/releases/download/build-2/Sub-Search.exe",
             "/another/project/releases/download/build-1/update.json",
         ] {
             assert!(redirect(&latest, invalid).is_err());

@@ -635,15 +635,27 @@ impl Frame {
                 match crate::webapps::list() {
                     Ok(apps) if !apps.is_empty() => {
                         for app in apps {
-                            add_row(
-                                &mut pix,
-                                &mut hits,
-                                &mut y,
-                                &format!("{}  —  {}", app.name, app.url),
-                                "Launch",
-                                Some(Action::LaunchWebApp(app.id)),
-                                true,
-                            );
+                            let row = Area::new(cx, y, cw, row_h);
+                            let rm_w = px(68.);
+                            let main = Area::new(row.x, row.y, (row.w - rm_w - px(4.)).max(px(60.)), row.h);
+                            let rm = Area::new(row.x + row.w - rm_w, row.y, rm_w, row.h);
+                            if row.y + row.h >= clip_top && row.y < clip_bottom {
+                                let midx = hits.len();
+                                let mhot = hover == Some(midx);
+                                fill_rect(&mut pix, main, if mhot { [34, 44, 56, 255] } else { [22, 28, 36, 255] });
+                                stroke_rect(&mut pix, main, [95, 140, 178, 255]);
+                                draw_text(&mut pix, font, Area::new(main.x + px(12.), main.y, (main.w - px(74.)).max(px(40.)), main.h), &format!("{}  —  {}", app.name, app.url), 236);
+                                draw_text(&mut pix, font, Area::new(main.x + main.w - px(60.), main.y, px(54.), main.h), "Launch", 255);
+                                hits.push((main, Action::LaunchWebApp(app.id.clone())));
+
+                                let ridx = hits.len();
+                                let rhot = hover == Some(ridx);
+                                fill_rect(&mut pix, rm, if rhot { [90, 38, 44, 255] } else { [28, 30, 36, 255] });
+                                stroke_rect(&mut pix, rm, [68, 52, 58, 255]);
+                                draw_text(&mut pix, font, Area::new(rm.x + px(10.), rm.y, rm.w - px(12.), rm.h), "Remove", 225);
+                                hits.push((rm, Action::RemoveWebApp(app.id)));
+                            }
+                            y += row_h + row_gap;
                         }
                     }
                     _ => {
@@ -695,15 +707,27 @@ impl Frame {
                     } else {
                         format!("{}  —  {}", bm.title, bm.url)
                     };
-                    add_row(
-                        &mut pix,
-                        &mut hits,
-                        &mut y,
-                        &label,
-                        "Open",
-                        Some(Action::OpenUrl(bm.url.clone())),
-                        false,
-                    );
+                    let row = Area::new(cx, y, cw, row_h);
+                    let rm_w = px(68.);
+                    let main = Area::new(row.x, row.y, (row.w - rm_w - px(4.)).max(px(60.)), row.h);
+                    let rm = Area::new(row.x + row.w - rm_w, row.y, rm_w, row.h);
+                    if row.y + row.h >= clip_top && row.y < clip_bottom {
+                        let midx = hits.len();
+                        let mhot = hover == Some(midx);
+                        fill_rect(&mut pix, main, if mhot { [34, 44, 56, 255] } else { [22, 28, 36, 255] });
+                        stroke_rect(&mut pix, main, [38, 48, 60, 255]);
+                        draw_text(&mut pix, font, Area::new(main.x + px(12.), main.y, (main.w - px(62.)).max(px(40.)), main.h), &label, 236);
+                        draw_text(&mut pix, font, Area::new(main.x + main.w - px(48.), main.y, px(42.), main.h), "Open", 188);
+                        hits.push((main, Action::OpenUrl(bm.url.clone())));
+
+                        let ridx = hits.len();
+                        let rhot = hover == Some(ridx);
+                        fill_rect(&mut pix, rm, if rhot { [90, 38, 44, 255] } else { [28, 30, 36, 255] });
+                        stroke_rect(&mut pix, rm, [68, 52, 58, 255]);
+                        draw_text(&mut pix, font, Area::new(rm.x + px(10.), rm.y, rm.w - px(12.), rm.h), "Remove", 225);
+                        hits.push((rm, Action::RemoveBookmark(bm.url.clone())));
+                    }
+                    y += row_h + row_gap;
                 }
             }
             "history" => {
